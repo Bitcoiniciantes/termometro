@@ -36,13 +36,26 @@ const PANELS: PanelConfig[] = [
     targets: REVERSE_RSI_CONFIG.CRIPTO.targets,
     initialTarget: 25,
   },
+  {
+    market: "B3",
+    initialAsset: REVERSE_RSI_CONFIG.B3.defaultAsset,
+    periods: REVERSE_RSI_CONFIG.B3.timeframes,
+    targets: REVERSE_RSI_CONFIG.B3.targets,
+    initialTarget: 25,
+  },
 ];
 
 const REFRESH_MS = 60_000;
 
 function cleanAsset(value: string, market: ReverseRsiMarket) {
-  const asset = value.trim().toUpperCase().replace(/[^A-Z0-9.\-^=]/g, "");
-  return market === "CRIPTO" ? asset.replace(/USDT$/, "") : asset;
+  const asset = value.replace(/\s+/g, "").toUpperCase().replace(/[^A-Z0-9.\-^=]/g, "");
+  if (market === "CRIPTO") return asset.replace(/USDT$/, "");
+  if (market === "B3" && asset && asset !== "^BVSP" && !asset.endsWith(".SA")) return `${asset}.SA`;
+  return asset;
+}
+
+function displayAsset(value: string, market: ReverseRsiMarket) {
+  return market === "B3" ? value.replace(/\.SA$/i, "") : value;
 }
 
 function formatNumber(value: number, digits = 2) {
@@ -52,14 +65,15 @@ function formatNumber(value: number, digits = 2) {
   });
 }
 
-function formatPrice(value: number | null) {
+function formatPrice(value: number | null, currency = false) {
   if (value === null || !Number.isFinite(value)) return "Cenário inviável";
   const abs = Math.abs(value);
   const digits = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
-  return value.toLocaleString("pt-BR", {
+  const formatted = value.toLocaleString("pt-BR", {
     minimumFractionDigits: 2,
     maximumFractionDigits: digits,
   });
+  return currency ? `R$ ${formatted}` : formatted;
 }
 
 function formatPercent(value: number | null) {
@@ -68,8 +82,8 @@ function formatPercent(value: number | null) {
 }
 
 function ProjectionPanel({ config }: { config: PanelConfig }) {
-  const [asset, setAsset] = useState(config.initialAsset);
-  const [query, setQuery] = useState(config.initialAsset);
+  const [asset, setAsset] = useState(() => cleanAsset(config.initialAsset, config.market));
+  const [query, setQuery] = useState(() => displayAsset(config.initialAsset, config.market));
   const [period, setPeriod] = useState<ReverseRsiTimeframe>(config.market === "STOCKS" ? "1D" : "4H");
   const [target, setTarget] = useState(config.initialTarget);
   const [result, setResult] = useState<ReverseRsiResult | null>(null);
@@ -117,17 +131,18 @@ function ProjectionPanel({ config }: { config: PanelConfig }) {
     const next = cleanAsset(query, config.market);
     if (next) {
       setAsset(next);
-      setQuery(next);
+      setQuery(displayAsset(next, config.market));
     }
   };
 
   const unavailable = status === "unavailable" || (status === "ready" && !result);
   const roundedAverageChange = result?.percent === null || result?.percent === undefined ? null : Number(result.percent.toFixed(2));
   const averageTrend = roundedAverageChange === null || roundedAverageChange === 0 ? "neutral" : roundedAverageChange > 0 ? "up" : "down";
-  const categoryLabel = config.market === "STOCKS" ? "STOCKS" : "CRIPTO";
+  const categoryLabel = config.market;
+  const isB3 = config.market === "B3";
 
   return (
-    <article className={`reverseRsiPanel ${config.market === "CRIPTO" ? "crypto" : "stock"}`} aria-busy={status === "loading"}>
+    <article className={`reverseRsiPanel ${config.market === "CRIPTO" ? "crypto" : config.market === "B3" ? "b3" : "stock"}`} aria-busy={status === "loading"}>
       <div className="reverseRsiControls">
         <span className="reverseRsiCategory">{categoryLabel}</span>
         <form
@@ -182,14 +197,14 @@ function ProjectionPanel({ config }: { config: PanelConfig }) {
       {status === "loading" ? (
         <div className="reverseRsiMessage">Carregando dados…</div>
       ) : unavailable || !result ? (
-        <div className="reverseRsiMessage">Dados indisponíveis</div>
+        <div className="reverseRsiMessage">{isB3 ? "Ativo B3 indisponível no Yahoo Finance" : "Dados indisponíveis"}</div>
       ) : (
         <div className="reverseRsiSummary">
           <div className="reverseRsiQuote">
             <span className="reverseRsiLabel">COTAÇÃO ATUAL</span>
-            <strong className="reverseRsiQuoteValue">{formatPrice(result.currentPrice)}</strong>
+            <strong className="reverseRsiQuoteValue">{formatPrice(result.currentPrice, isB3)}</strong>
             <small className="reverseRsiReferenceInline">
-              {REVERSE_RSI_REF_LABEL[period]}: {formatPrice(result.referencePrice)}
+              {REVERSE_RSI_REF_LABEL[period]}: {formatPrice(result.referencePrice, isB3)}
             </small>
             <div className="reverseRsiRsiLine">
               RSI <strong>{formatNumber(result.currentRsi ?? 0)}</strong> <span aria-hidden="true">→</span> ALVO <strong>{formatNumber(target)}</strong>
@@ -197,7 +212,7 @@ function ProjectionPanel({ config }: { config: PanelConfig }) {
           </div>
           <div className={`reverseRsiFeatured ${averageTrend}`}>
             <span className="reverseRsiLabel">PREÇO PROJETADO MÉDIO</span>
-            <strong className="reverseRsiFeaturedValue">{result.averagePrice !== null && Number.isFinite(result.averagePrice) ? `$ ${formatPrice(result.averagePrice)}` : formatPrice(result.averagePrice)}</strong>
+            <strong className="reverseRsiFeaturedValue">{result.averagePrice !== null && Number.isFinite(result.averagePrice) ? `${isB3 ? "R$" : "$"} ${formatPrice(result.averagePrice)}` : formatPrice(result.averagePrice)}</strong>
             <b className="reverseRsiFeaturedChange">
               {averageTrend !== "neutral" && <span aria-hidden="true">{averageTrend === "up" ? "↑" : "↓"}</span>}
               {formatPercent(result.percent)}
@@ -221,7 +236,6 @@ export default function RsiProjetadoCard() {
           <ProjectionPanel key={config.market} config={config} />
         ))}
       </div>
-      <p>Cotação ao vivo • RSI Wilder 14 • Média das projeções de 1, 3 e 6 candles.</p>
     </section>
   );
 }

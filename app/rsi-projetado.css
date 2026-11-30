@@ -5,14 +5,15 @@
 .reverseRsiCard{width:100%;max-width:none;margin:0 0 22px;padding:0 3px;color:#f4f7f5;background:#071410;border:1px solid #2e5c49;border-radius:6px;box-shadow:none}
 .reverseRsiCard>header{position:static;height:auto;padding:13px 20px;background:#0B1512!important;border:0!important;border-bottom:1px solid #2f6d55!important;box-shadow:none!important;display:flex;gap:15px;align-items:center}
 .reverseRsiCard>header>span{font-size:25px;font-weight:900;letter-spacing:-6px;color:#4ADE80}
-.reverseRsiCard h2{margin:0;font-size:clamp(16px,2vw,28px);letter-spacing:.015em;line-height:1.15}
+.reverseRsiCard h2{margin:0;font-size:clamp(11px,1.4vw,20px);letter-spacing:.015em;line-height:1.15}
 .reverseRsiCard h2 b{color:#4ADE80}
 .reverseRsiCard h2 em{font-style:normal;font-weight:500}
-.reverseRsiPanels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;padding:18px 16px 12px;align-items:stretch;width:100%;max-width:none}
+.reverseRsiPanels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:18px 12px 12px;align-items:stretch;width:100%;max-width:none}
 .reverseRsiPanel{display:flex;flex-direction:column;min-width:0;border:1px solid #2f6d55;border-radius:14px;padding:15px 17px;background:#06120e;box-shadow:none}
 .reverseRsiControls{display:grid;grid-template-columns:auto minmax(180px,1fr) auto;align-items:center;gap:13px;min-height:70px;padding-bottom:13px;border-bottom:1px solid #244a3a}
 .reverseRsiCategory{padding:9px 15px;border:1px solid #15e8ed;border-radius:10px;background:#062a2c;color:#22e6ea;font-size:19px;font-weight:900;text-shadow:none;white-space:nowrap}
 .reverseRsiPanel.crypto .reverseRsiCategory{border-color:#d4a900;background:#2b2206;color:#ffd84d}
+.reverseRsiPanel.b3 .reverseRsiCategory{border-color:#54b85a;background:#0c2a13;color:#70e278}
 .reverseRsiSearch{min-width:0}
 .reverseRsiSearch label{display:block;margin-bottom:5px;font-size:9px;font-weight:900;letter-spacing:.05em;color:#9fb6a9}
 .reverseRsiSearch>div{display:flex;border:1px solid #3c6b56;border-radius:8px;overflow:hidden;background:#f5f5f5}
@@ -48,13 +49,34 @@
 .reverseRsiCard .negative{color:#F87171}
 .reverseRsiCard .positive{color:#4ADE80}
 
-@media(max-width:1100px){
+@media(min-width:1180px){
+  .reverseRsiPanel{padding:12px 11px}
+  .reverseRsiControls{grid-template-columns:auto minmax(130px,1fr) auto;gap:8px;padding-bottom:10px}
+  .reverseRsiCategory{padding:8px 10px;font-size:16px}
+  .reverseRsiSearch input{padding:7px 8px;font-size:13px}
+  .reverseRsiSearch button{padding:0 8px;font-size:11px}
+  .reverseRsiTimeframes,.reverseRsiTargets>div{gap:3px}
+  .reverseRsiTimeframes button,.reverseRsiTargets button{padding:5px 6px;font-size:11px}
+  .reverseRsiTargets{gap:8px;padding:8px 2px 10px}
+  .reverseRsiTargets button{min-width:31px}
+  .reverseRsiSummary{gap:8px;padding:12px 2px 8px}
+  .reverseRsiQuote,.reverseRsiFeatured{min-height:112px}
+  .reverseRsiFeatured{padding:9px 10px}
+  .reverseRsiLabel{font-size:10px}
+  .reverseRsiQuoteValue,.reverseRsiFeaturedValue{font-size:clamp(19px,1.8vw,27px)}
+  .reverseRsiReferenceInline{font-size:10px}
+  .reverseRsiRsiLine{font-size:12px}
+}
+@media(min-width:760px) and (max-width:1179px){
+  .reverseRsiPanels{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:1179px){
   .reverseRsiControls{grid-template-columns:auto 1fr}
   .reverseRsiTimeframes{grid-column:1/-1;flex-wrap:wrap}
   .reverseRsiSummary{gap:10px}
   .reverseRsiFeaturedValue{font-size:21px}
 }
-@media(max-width:980px){
+@media(max-width:759px){
   .rsiProjetadoSection{margin-top:-24px;padding:0 5vw 16px}
   .reverseRsiCard{margin-bottom:16px}
   .reverseRsiCard>header{padding:11px 12px}

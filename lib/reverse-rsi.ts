@@ -2,14 +2,15 @@ import { completedCandles, wilderRsi } from "./analysis";
 import { fetchLiveStockMarket, fetchMarket } from "./api";
 import type { Candle } from "./types";
 
-export type ReverseRsiMarket = "STOCKS" | "CRIPTO";
+export type ReverseRsiMarket = "STOCKS" | "CRIPTO" | "B3";
 
 export type ReverseRsiTimeframe =
   | "15M"
   | "1H"
   | "4H"
   | "1D"
-  | "1W";
+  | "1W"
+  | "1S";
 
 export const REVERSE_RSI_CONFIG: Record<
   ReverseRsiMarket,
@@ -25,6 +26,11 @@ export const REVERSE_RSI_CONFIG: Record<
     timeframes: ["15M", "1H", "4H", "1D"],
     targets: [16, 20, 25, 30, 40, 50, 60, 70, 80],
   },
+  B3: {
+    defaultAsset: "PETR4.SA",
+    timeframes: ["1H", "4H", "1D", "1S"],
+    targets: [10, 16, 20, 25, 30, 40, 50, 60, 70],
+  },
 };
 
 export const REVERSE_RSI_INTERVAL: Record<ReverseRsiTimeframe, string> = {
@@ -33,6 +39,7 @@ export const REVERSE_RSI_INTERVAL: Record<ReverseRsiTimeframe, string> = {
   "4H": "4h",
   "1D": "1d",
   "1W": "1w",
+  "1S": "1w",
 };
 
 export const REVERSE_RSI_REF_LABEL: Record<ReverseRsiTimeframe, string> = {
@@ -41,6 +48,7 @@ export const REVERSE_RSI_REF_LABEL: Record<ReverseRsiTimeframe, string> = {
   "4H": "Ref. 4 horas",
   "1D": "Ref. diária",
   "1W": "Ref. semanal",
+  "1S": "Ref. semanal",
 };
 
 export type ReverseRsiProjection = {
@@ -247,6 +255,10 @@ export async function fetchReverseRsiLivePrice(params: {
     }
   }
 
+  // B3 uses only the Yahoo Finance Worker candles. Do not query Binance or a
+  // separate live-price feed; the newest valid candle is the price reference.
+  if (market === "B3") return null;
+
   try {
     const data = await fetchLiveStockMarket(asset, "15M", signal);
     const last = data.candles.at(-1)?.close;
@@ -275,6 +287,10 @@ export async function fetchReverseRsiCandles(params: {
   let updatedAt = Date.now();
   if (market === "CRIPTO") {
     const marketData = await fetchMarket(asset, period, signal);
+    candles = marketData.candles;
+    updatedAt = marketData.updatedAt ?? updatedAt;
+  } else if (market === "B3") {
+    const marketData = await fetchLiveStockMarket(asset, period, signal);
     candles = marketData.candles;
     updatedAt = marketData.updatedAt ?? updatedAt;
   } else {
