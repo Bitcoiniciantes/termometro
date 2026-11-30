@@ -187,7 +187,7 @@ function Termometro(){
   <section className="rsiProjetadoSection">
     <RsiProjetadoCard />
   </section>
-  <footer><span><b>T°</b> TERMÔMETRO</span><p>Motor determinístico • Interpretação opcional assistida por IA - NÃO É RECOMENDAÇÃO DE INVESTIMENTO.</p><span data-goatcounter-total aria-label="Total de acessos">· visitas: —</span><small>PILOTO v0.2</small></footer>
+  <footer><span><b>T°</b> TERMÔMETRO</span><p>Motor determinístico • Interpretação opcional assistida por IA - <span style={{color:"var(--red)"}}>NÃO É RECOMENDAÇÃO DE INVESTIMENTO</span>.</p><span data-goatcounter-total aria-label="Total de acessos">—</span><small>PILOTO v0.2</small></footer>
   <GlobalAlertRenderer currency={currency}/>
  </main>
  </GlobalAlertProvider>

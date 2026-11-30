@@ -48,7 +48,7 @@ export default function RootLayout({children}:{children:React.ReactNode}){
      fetch(WORKER_URL + '/total?site=' + SITE_NAME)
       .then(r => r.json())
       .then(data => {
-       if (el && data.count !== undefined) el.textContent = ' · ' + data.count.toLocaleString('pt-BR') + (data.count === 1 ? ' acesso' : ' acessos');
+       if (el && data.count !== undefined) el.textContent = data.count.toLocaleString('pt-BR');
       })
       .catch(() => {});
     } else {
@@ -56,13 +56,13 @@ export default function RootLayout({children}:{children:React.ReactNode}){
      fetch(WORKER_URL + '/count?site=' + SITE_NAME)
       .then(r => r.json())
       .then(data => {
-       if (el && data.count !== undefined) el.textContent = ' · ' + data.count.toLocaleString('pt-BR') + (data.count === 1 ? ' acesso' : ' acessos');
+       if (el && data.count !== undefined) el.textContent = data.count.toLocaleString('pt-BR');
       })
       .catch(() => {
        fetch(WORKER_URL + '/total?site=' + SITE_NAME)
         .then(r => r.json())
         .then(data => {
-         if (el && data.count !== undefined) el.textContent = ' · ' + data.count.toLocaleString('pt-BR') + (data.count === 1 ? ' acesso' : ' acessos');
+         if (el && data.count !== undefined) el.textContent = data.count.toLocaleString('pt-BR');
         })
         .catch(() => {});
       });
