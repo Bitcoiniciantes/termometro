@@ -1,0 +1,231 @@
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: #fff4e5;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 250ms ease, visibility 0s linear 250ms;
+}
+
+.root[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.scene {
+  --disk-scale: .7;
+  position: relative;
+  width: min(100%, 1440px);
+  height: 100dvh;
+  isolation: isolate;
+  scale: calc(var(--disk-scale) * .96);
+  transition: scale 250ms ease;
+}
+
+.root[data-open="true"] .scene { scale: var(--disk-scale); }
+
+.disc {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  clip-path: ellipse(50% 50%);
+  opacity: .8;
+  background:
+    radial-gradient(ellipse at 46% 88%, #16537d, transparent 64%),
+    radial-gradient(ellipse at 55% 49%, #352319, #091626 66%);
+  mask-image: radial-gradient(ellipse closest-side, #000 63%, transparent 100%);
+}
+
+.sky { mask-image: radial-gradient(ellipse closest-side, #000 80%, transparent 100%); }
+
+.sky, .skyFlashes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.orbitLight { transform-origin: 0 0; animation: orbit var(--period) var(--phase) linear infinite; }
+@keyframes orbit { to { transform: rotate(360deg); } }
+
+.skyFlash {
+  position: absolute;
+  width: clamp(25px, 4.2vw, 64px);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse 50% 5% at center, #fff2bf, #ffb0409c 28%, transparent 92%),
+    radial-gradient(ellipse 4% 50% at center, #fff2bf, #ffb0409c 28%, transparent 92%),
+    radial-gradient(circle, #fff9dd 2%, #ffbf56 5%, #ff92295e 15%, transparent 68%);
+  animation: skyFlash 6.8s var(--phase) ease-in-out infinite;
+}
+
+.skyFlash::after {
+  position: absolute;
+  inset: 26%;
+  border: 1px solid #ffd383;
+  border-radius: 50%;
+  content: "";
+  animation: skyFlashRing 6.8s var(--phase) ease-out infinite;
+}
+
+@keyframes skyFlash {
+  0%, 58%, 100% { scale: .64; opacity: .48; }
+  71% { scale: 1.18; opacity: 1; }
+  90% { scale: .86; opacity: .65; }
+}
+
+@keyframes skyFlashRing {
+  0%, 65%, 100% { scale: .4; opacity: 0; }
+  72% { opacity: .85; }
+  91% { scale: 2.2; opacity: 0; }
+}
+
+.core {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: clamp(108px, min(21vw, 34dvh), 248px);
+  aspect-ratio: 1;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  border: 2px solid #fff2b2;
+  border-radius: 50%;
+  text-decoration: none;
+  pointer-events: auto;
+  background: radial-gradient(circle at 36% 26%, #ffc861, #ff9500 33%, #e96800 61%, #963400 79%, #ffb000);
+  box-shadow: 0 0 10px #fff1aa, 0 0 35px #ff9d02, 0 0 100px #ff78079e,
+    inset 0 0 14px #fff1a1, inset 0 0 0 8px #ffc56155;
+}
+
+.core:hover { border-color: #fffbe8; }
+.core span {
+  color: #fffaf1;
+  font: 800 clamp(66px, min(14vw, 23dvh), 164px)/1 Arial, sans-serif;
+  transform: rotate(14deg);
+  text-shadow: 2px 4px 12px #8a3900a8;
+}
+
+.items { position: absolute; inset: 0; pointer-events: none; }
+
+.item {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  display: flex;
+  width: clamp(80px, min(11vw, 16dvh), 126px);
+  aspect-ratio: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  translate: -50% -50%;
+  border: 1px solid var(--lime);
+  border-radius: 50%;
+  color: #fff7eb;
+  background: radial-gradient(ellipse at 50% 66%, #0a1322 0%, #090f1b 55%, #52270e 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--lime) 28%, transparent),
+    inset 0 -4px 9px color-mix(in srgb, var(--lime) 42%, transparent),
+    inset 0 1px 2px color-mix(in srgb, var(--lime) 24%, #ffffff75);
+  font-size: calc(clamp(11px, min(1.23vw, 2.05dvh), 16px) * 1.1);
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  text-wrap: balance;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: scale .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+
+.itemIcon { width: clamp(22px, 3vw, 36px); height: clamp(22px, 3vw, 36px); flex: none; color: #e2edff; }
+
+.particles {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 181%;
+  translate: -50% -50%;
+  color: #ffd080;
+  opacity: .91;
+  pointer-events: none;
+  transition: opacity .18s ease;
+}
+
+.particles line { stroke: currentColor; stroke-width: .82; opacity: .62; }
+.particles circle { fill: currentColor; }
+.particleSpark { animation: particleSpark 3.6s var(--phase) ease-in-out infinite; }
+
+@keyframes particleSpark {
+  0%, 51%, 100% { opacity: .56; }
+  70%, 79% { opacity: 1; fill: #fff4c7; }
+}
+
+.particles .particlePulse {
+  fill: none;
+  stroke: #ffb34f;
+  stroke-width: 1.4;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: particlePulse 3.6s var(--phase) ease-in-out infinite;
+}
+
+@keyframes particlePulse {
+  0%, 49%, 100% { opacity: 0; transform: scale(.55); }
+  66%, 73% { opacity: 1; }
+  94% { opacity: 0; transform: scale(1.65); }
+}
+
+.item:hover .particles, .item:focus-visible .particles { opacity: 1; }
+.item:hover, .item:focus-visible, .item[aria-current] {
+  z-index: 2;
+  border-color: var(--lime);
+  box-shadow: 0 0 9px var(--lime),
+    0 0 29px color-mix(in srgb, var(--lime) 63%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--lime) 62%, transparent);
+}
+.item:hover { scale: 1.06; }
+.item:focus-visible { outline: 2px solid color-mix(in srgb, var(--lime) 45%, white); outline-offset: 4px; }
+.core:focus-visible { outline: 2px solid #fff2bb; outline-offset: 4px; }
+
+@media (max-width: 700px), (max-height: 520px) {
+  .root { inset-block-start: min(100px, 23dvh); }
+  .scene {
+    --disk-scale: 1;
+    display: grid;
+    align-content: start;
+    width: min(92vw, 440px);
+    height: auto;
+    max-height: calc(100dvh - min(100px, 23dvh) - 24px);
+    padding: 16px 10px 20px;
+    overflow: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+  }
+  .sky, .skyFlashes { height: 240px; }
+  .skyFlash { opacity: .65; }
+  .core { position: relative; inset: auto; width: 90px; margin: 12px auto 20px; transform: none; }
+  .core span { font-size: 58px; }
+  .items { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 6px; justify-items: center; }
+  .item { position: relative; inset: auto; width: min(100%, 84px); min-height: 64px; translate: none; }
+  .particles { width: 152%; opacity: .65; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root, .scene { transition: none; }
+  .orbitLight { animation: none; }
+  .particles .particlePulse { animation: none; opacity: 0; }
+  .particleSpark, .skyFlash { animation: none; }
+  .skyFlash::after { animation: none; opacity: 0; }
+  .particles { transition: none; }
+  .item { transition: none; }
+}
