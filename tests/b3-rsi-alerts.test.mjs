@@ -271,3 +271,31 @@ test("15. migração v6→v7 preserva todos os campos anteriores", () => {
   assert.equal(Object.keys(migrated.subscribers).length, 1);
   assert.equal(migrated.subscribers.one.preference, "TODOS");
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 16. Estado v7 é preservado intacto (não zera assinantes nem leituras)
+// ─────────────────────────────────────────────────────────────────────────────
+test("16. estado v7 é preservado intacto entre ciclos", () => {
+  const current = {
+    version: 7,
+    updateOffset: 99,
+    subscribers: { one: { active: true, preference: "FORTES", movement4: true, btcMovementReference: 90000, joinedAt: 2000 } },
+    readings: { "BTC-15M": { band: "COMPRA_FORTE", candleTime: 456 } },
+    capitulationWatch: { y: { stage: "PENDING" } },
+    priceTargets: { "VALE3.SA:UP:70": { armed: true, lastPrice: 69, triggeredAt: 0 } },
+    rsiAlerts: { "VALE3.SA": { above40: true, above70: false, lastRsi: 45, lastChecked: 3000 } },
+    retryQueue: [{ chatId: "one", text: "msg", attempts: 1 }],
+  };
+  const preserved = migrateState(current);
+  assert.ok(preserved, "migrateState não deve retornar null para v7");
+  assert.equal(preserved.version, 7);
+  assert.equal(preserved.updateOffset, 99);
+  assert.deepEqual(preserved.readings, current.readings);
+  assert.deepEqual(preserved.capitulationWatch, current.capitulationWatch);
+  assert.deepEqual(preserved.priceTargets, current.priceTargets);
+  assert.deepEqual(preserved.rsiAlerts, current.rsiAlerts);
+  assert.deepEqual(preserved.retryQueue, current.retryQueue);
+  assert.equal(preserved.subscribers.one.active, true);
+  assert.equal(preserved.subscribers.one.movement4, true);
+  assert.equal(preserved.subscribers.one.btcMovementReference, 90000);
+});

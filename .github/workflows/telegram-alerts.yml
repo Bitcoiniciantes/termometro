@@ -2,6 +2,11 @@ name: Alertas Telegram
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Teste seco (desmarque para processar /start e enviar alertas)"
+        type: boolean
+        default: true
   schedule:
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
 
@@ -34,7 +39,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           FIREBASE_DATABASE_URL: https://mural-bitcoiniciantes-default-rtdb.firebaseio.com
-          TELEGRAM_SETUP_TEST: ${{ github.event_name == 'workflow_dispatch' }}
+          TELEGRAM_SETUP_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false }}
       - name: Guardar novo estado
         if: steps.monitor.outputs.state_changed == 'true'
         uses: actions/cache/save@v5

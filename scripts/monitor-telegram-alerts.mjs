@@ -144,6 +144,18 @@ function emptyState() {
 }
 
 function migrateState(parsed) {
+  if (parsed?.version === 7) {
+    return {
+      version: 7,
+      updateOffset: Number(parsed.updateOffset) || 0,
+      subscribers: normalizeSubscribers(parsed.subscribers),
+      readings: parsed.readings ?? {},
+      capitulationWatch: parsed.capitulationWatch ?? {},
+      priceTargets: parsed.priceTargets ?? {},
+      rsiAlerts: parsed.rsiAlerts ?? {},
+      retryQueue: Array.isArray(parsed.retryQueue) ? parsed.retryQueue : [],
+    };
+  }
   if (parsed?.version === 6) {
     return {
       version: 7,
