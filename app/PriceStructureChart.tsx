@@ -534,6 +534,7 @@ export default function PriceStructureChart({
   const fsSearchPlaceholder =
     searchMarket === "B3" ? "PETR4" : searchMarket === "STOCKS" ? "NVDA" : "BTC";
   const fsStatusMessage = searchFeedback || errorMessage;
+  const watermarkLabel = assetName ? `${asset} · ${assetName}` : asset;
   const hasCandles = candles.length >= 2;
 
   return (
@@ -773,6 +774,11 @@ export default function PriceStructureChart({
       </div>
 
       <div className="chartV2CanvasWrap">
+        {isFullscreen && (
+          <div className="chartV2FsWatermark" aria-hidden="true">
+            {watermarkLabel}
+          </div>
+        )}
         <canvas
           tabIndex={0}
           aria-label={`Gráfico de candles de ${asset} no período ${period}`}

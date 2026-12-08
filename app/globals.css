@@ -1642,6 +1642,29 @@ body.chartFullscreenLock {
 }
 
 
+.chartV2FsWatermark {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 800 clamp(16px, 3vw, 28px)/1.1 system-ui, sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.09);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 1;
+}
+
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2FsWatermark {
+  color: rgba(15, 23, 42, 0.08);
+}
+
 /* Busca compacta CRIPTO / STOCKS / B3 na tela cheia (linha única) */
 .realPriceChart.chartV2 .chartV2FsSearch {
   display: inline-flex;
