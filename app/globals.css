@@ -1269,3 +1269,519 @@ header nav .externalNav:hover,header nav .externalNav:focus-visible{color:#06100
   main>header{position:static}
   .analysisDesk.workspace{padding-block:12px 24px;background:var(--ink)}
 }
+
+
+/* Motor Gráfico V2 (Candles + Gestos + Desenhos + Tela Cheia iOS/Desktop) */
+.realPriceChart.chartV2 {
+  --muted: #82908a;
+  --grid: #26312d;
+  --up: #2ee8c2;
+  --down: #ff5b67;
+  --accent: #54b85a;
+  --chart-surface: #0d1512;
+  --chart-ink: #e9eee8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 400px;
+  padding: 8px 10px 6px;
+  background: var(--chart-surface);
+  color: var(--chart-ink);
+  overflow: hidden;
+}
+
+.realPriceChart.chartV2[data-chart-theme="light"] {
+  --muted: #465b74;
+  --grid: #dce5ef;
+  --up: #00985d;
+  --down: #e72846;
+  --accent: #245ed3;
+  --chart-surface: #ffffff;
+  --chart-ink: #172338;
+}
+
+.chartV2Toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  flex: 0 0 auto;
+}
+
+.chartV2Identity {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.chartV2Identity strong {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--chart-ink);
+  flex: 0 0 auto;
+}
+
+.chartV2AssetName {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+  min-width: 0;
+}
+
+.chartV2Identity span {
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.chartV2SyncWarn {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(234, 179, 8, 0.45);
+  background: rgba(234, 179, 8, 0.14);
+  color: #eab308 !important;
+  font-size: 9px !important;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.chartV2Actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.chartV2DrawGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+}
+
+.chartV2Btn,
+.chartV2Select {
+  font: 700 10px/1.25 system-ui, sans-serif;
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid var(--grid);
+  border-radius: 5px;
+  background: var(--chart-surface);
+  color: var(--chart-ink);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.chartV2Btn:hover,
+.chartV2Select:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chartV2Btn.active,
+.chartV2Btn[aria-pressed="true"]:not(.chartV2ThemeBtn) {
+  background: #2962ff;
+  border-color: #2962ff;
+  color: #ffffff;
+}
+
+.chartV2ThemeBtn {
+  min-width: 28px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.chartV2ExitBtn {
+  border-color: rgba(255, 91, 103, 0.65);
+  color: var(--down);
+}
+
+.realPriceChart.chartV2 .chartV2Actions .alertToggleBtn {
+  position: static;
+  bottom: auto;
+  left: auto;
+  z-index: auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  font-size: 10px;
+  border: 1px solid var(--grid);
+  border-radius: 5px;
+  background: var(--chart-surface);
+  color: var(--chart-ink);
+  backdrop-filter: none;
+}
+
+.realPriceChart.chartV2 .chartV2Actions .alertToggleBtn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--chart-surface);
+}
+
+.realPriceChart.chartV2 .chartV2Actions .alertToggleBtn.active {
+  background: rgba(84, 184, 90, 0.14);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chartV2Ohlc {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.chartV2OhlcTime {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chartV2Ohlc dl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.chartV2Ohlc dl div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.chartV2Ohlc dt {
+  color: var(--muted);
+  font-size: 9.5px;
+  text-transform: uppercase;
+}
+
+.chartV2Ohlc dd {
+  margin: 0;
+  font-weight: 800;
+}
+
+.chartV2Ohlc .chartV2OhlcMax {
+  color: var(--up);
+}
+
+.chartV2Ohlc .chartV2OhlcMin {
+  color: var(--down);
+}
+
+.chartV2CanvasWrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+
+.chartV2CanvasWrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.chartV2CanvasWrap canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.chartV2CanvasWrap canvas[data-pointer-focus]:focus {
+  outline: none;
+}
+
+.chartV2EmptyOverlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  background: var(--chart-surface);
+}
+
+/* Tela cheia (iOS Safari + Desktop) */
+html.chartFullscreenLock,
+body.chartFullscreenLock {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+
+body.chartFullscreenLock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  width: 100%;
+}
+
+.realPriceChart.chartV2.is-chart-fullscreen,
+.realPriceChart.chartV2:fullscreen,
+.realPriceChart.chartV2:-webkit-full-screen {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  z-index: 9999 !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  overscroll-behavior: contain;
+  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) !important;
+}
+
+.chartV2FsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  flex: 0 0 auto;
+  padding: 6px 0;
+  border-top: 1px solid var(--grid);
+  border-bottom: 1px solid var(--grid);
+}
+
+.chartV2FsAssets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.chartV2FsAssetList {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 1px;
+}
+
+.chartV2FsPeriods {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chartV2Chip {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid var(--grid);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: 700 10.5px/1 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chartV2Chip:hover {
+  border-color: var(--accent);
+  color: var(--chart-ink);
+}
+
+.chartV2Chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #07100c;
+}
+
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2Chip.active {
+  color: #ffffff;
+}
+
+@media (max-width: 1023px) {
+  .analysisDesk .realPriceChart.chartV2 button {
+    min-height: 30px !important;
+  }
+}
+
+@media (hover: none) and (pointer: coarse), (max-width: 768px) {
+  .chartV2DrawGroup {
+    display: none !important;
+  }
+  .realPriceChart.chartV2 {
+    height: 360px;
+    padding: 6px 8px 4px;
+  }
+  .chartV2Ohlc dl {
+    gap: 4px 8px;
+  }
+}
+
+
+/* Busca compacta CRIPTO / STOCKS / B3 na tela cheia (linha única) */
+.realPriceChart.chartV2 .chartV2FsSearch {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: none;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-sizing: border-box;
+}
+
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2FsSearch {
+  background: #eef2f6;
+  border: 1px solid #d5dde7;
+}
+
+.realPriceChart.chartV2 .chartV2FsMarket {
+  flex: 0 0 auto;
+  width: auto;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+
+.realPriceChart.chartV2 .chartV2FsInput {
+  flex: 0 0 94px;
+  width: 94px;
+  min-width: 0;
+  max-width: 100px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--grid);
+  border-radius: 6px;
+  background: var(--chart-surface);
+  color: var(--chart-ink);
+  font: 700 11px/1.2 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2FsMarket,
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2FsInput,
+.realPriceChart.chartV2[data-chart-theme="light"] .chartV2FsSubmit {
+  background: #ffffff;
+  border-color: #d5dde7;
+  color: #172338;
+}
+
+.realPriceChart.chartV2 .chartV2FsInput:focus {
+  border-color: var(--accent);
+}
+
+.realPriceChart.chartV2 .chartV2FsInput::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.realPriceChart.chartV2 .chartV2FsSubmit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  flex: 0 0 auto;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.chartV2FsStatus {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.chartV2FsStatus.loading {
+  color: var(--muted);
+}
+
+.chartV2FsStatus.error {
+  color: var(--down);
+}
+
+@media (hover: none) and (pointer: coarse), (max-width: 768px) {
+  .chartV2AssetName {
+    max-width: 110px;
+  }
+  .realPriceChart.chartV2 .chartV2FsSearch {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    gap: 6px;
+  }
+  .realPriceChart.chartV2 .chartV2FsMarket {
+    flex: 0 0 auto;
+    font-size: 14px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 6px;
+  }
+  .realPriceChart.chartV2 .chartV2FsInput {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    font-size: 16px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 8px;
+  }
+  .realPriceChart.chartV2 .chartV2FsSubmit {
+    flex: 0 0 auto;
+    width: auto;
+    height: 30px;
+    min-height: 30px !important;
+    padding: 0 12px;
+  }
+  .chartV2FsStatus {
+    flex: 1 0 100%;
+    max-width: none;
+  }
+}

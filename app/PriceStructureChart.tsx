@@ -1,103 +1,106 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  buildPriceGeometry,
-  clampViewport,
-  DEFAULT_VISIBLE_CANDLES,
-  getAutoPriceRange,
-  getPriceBounds,
-  panPriceRange,
-  panViewport,
-  priceFromPlotY,
-  zoomPriceRange,
-  zoomViewport,
-  type HorizontalViewport,
-  type PriceRange,
-} from "../lib/chart";
-import { useGlobalAlerts } from "./GlobalAlertContext";
+  formatChartPrice,
+  mountChartEngine,
+  type ChartDrawMode,
+  type ChartEngineInstance,
+  type ChartOverlayContext,
+  type ChartReadout,
+  type ChartScaleMode,
+} from "../lib/chart-engine";
+import { displayAsset } from "../lib/config";
+import {
+  createMarkersSyncController,
+  type MarkersSyncController,
+  type SyncStatus,
+} from "../lib/markers-sync";
+import type { ChartMarket } from "../lib/market-search";
 import type { Candle } from "../lib/types";
+import { useGlobalAlerts } from "./GlobalAlertContext";
 
 type Props = {
   asset: string;
+  assetName?: string;
   ticker: string;
+  market?: ChartMarket;
+  assets?: string[];
+  onSelectAsset?: (asset: string) => void;
+  onSearchAsset?: (query: string, market: ChartMarket) => boolean | void;
+  periods?: readonly string[];
+  onChangePeriod?: (period: string) => void;
   candles: Candle[];
   currentPrice: number;
   currency: string;
   loading: boolean;
+  errorMessage?: string;
   period: string;
   resistance: number;
   support: number;
   atr: number;
 };
 
-function formatPriceNumber(value: number) {
-  const maximumFractionDigits = value >= 1 ? 2 : 6;
-  return value.toLocaleString("pt-BR", { minimumFractionDigits: maximumFractionDigits, maximumFractionDigits });
-}
+type ChartTheme = "dark" | "light";
 
-function formatPrice(value: number, currency: string) {
-  return `${currency} ${formatPriceNumber(value)}`;
-}
+const CHART_THEME_KEY = "termometro:chart-theme";
+const POLL_INTERVAL_MS = 30_000;
 
-function formatAlertLevel(value: number) {
-  return value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function formatDate(time: number, period: string) {
-  const options: Intl.DateTimeFormatOptions = period === "1H" || period === "4H"
-    ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
-    : { day: "2-digit", month: "short", year: "2-digit" };
+function formatOhlcDate(time: number, period: string): string {
+  const options: Intl.DateTimeFormatOptions =
+    period === "15M" || period === "1H" || period === "4H"
+      ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { day: "2-digit", month: "short", year: "2-digit" };
   return new Date(time).toLocaleString("pt-BR", { ...options, timeZone: "America/Sao_Paulo" });
 }
 
-function formatOhlcDate(time: number, period: string) {
-  const intraday = period === "15M" || period === "1H" || period === "4H";
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    ...(intraday ? { hour: "2-digit", minute: "2-digit" } : { year: "2-digit" }),
-    timeZone: "America/Sao_Paulo",
-  }).formatToParts(new Date(time));
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
-  return intraday ? `${value("day")}/${value("month")} ${value("hour")}:${value("minute")}` : `${value("day")}/${value("month")}/${value("year")}`;
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!el || typeof el !== "object") return false;
+  const node = el as { tagName?: string; isContentEditable?: boolean };
+  const tag = String(node.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(node.isContentEditable);
 }
 
-type VerticalViewport = { mode: "auto" | "manual"; range: PriceRange | null };
-type ChartViewport = { horizontal: HorizontalViewport; vertical: VerticalViewport };
-type Interaction = {
-  kind: "pan" | "scale";
-  pointerId: number;
-  startX: number;
-  startY: number;
-  currentX: number;
-  currentY: number;
-  baseHorizontal: Pick<HorizontalViewport, "start" | "visibleCount">;
-  baseRange: PriceRange;
-  width: number;
-  height: number;
-  target: HTMLDivElement;
-};
-type PinchInteraction = {
-  startDistance: number;
-  currentDistance: number;
-  anchorRatio: number;
-  baseHorizontal: Pick<HorizontalViewport, "start" | "visibleCount">;
-  target: HTMLDivElement;
-  pointerIds: [number, number];
-};
+export default function PriceStructureChart({
+  asset,
+  assetName = "",
+  ticker,
+  market = "CRIPTO",
+  assets = [],
+  onSelectAsset,
+  onSearchAsset,
+  periods = [],
+  onChangePeriod,
+  candles,
+  currentPrice,
+  currency,
+  loading,
+  errorMessage = "",
+  period,
+  resistance,
+  support,
+  atr,
+}: Props) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<ChartEngineInstance | null>(null);
+  const syncRef = useRef<MarkersSyncController | null>(null);
 
-export default function PriceStructureChart({ asset, ticker, candles, currentPrice, currency, loading, period, resistance, support, atr }: Props) {
-  const [viewport, setViewport] = useState<ChartViewport>({
-    horizontal: { start: 0, visibleCount: DEFAULT_VISIBLE_CANDLES, followLatest: true },
-    vertical: { mode: "auto", range: null },
-  });
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const plotRef = useRef<HTMLDivElement | null>(null);
-  const interactionRef = useRef<Interaction | null>(null);
-  const pinchRef = useRef<PinchInteraction | null>(null);
-  const touchPointsRef = useRef(new Map<number, { x: number; y: number }>());
-  const frameRef = useRef<number | null>(null);
+  const [theme, setTheme] = useState<ChartTheme>("dark");
+  const [scale, setScale] = useState<ChartScaleMode>("auto");
+  const [drawMode, setDrawMode] = useState<ChartDrawMode>(null);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [readout, setReadout] = useState<ChartReadout | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("ready");
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [searchMarket, setSearchMarket] = useState<ChartMarket>(market);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchFeedback, setSearchFeedback] = useState("");
+
+  const markerAsset = ticker || asset;
+
+  // Preserva integralmente a lógica de alertas e níveis S/R do Termômetro 2.0:
+  // usa níveis congelados/armazenados quando o alerta não é PREDEFINED e coincide com o período atual.
   const { configs, toggleAlert } = useGlobalAlerts();
   const symbol = `${ticker}USDT`;
   const alertConfig = configs[symbol];
@@ -106,334 +109,680 @@ export default function PriceStructureChart({ asset, ticker, candles, currentPri
   const displayedSupport = showStoredLevels && alertConfig ? alertConfig.support : support;
   const displayedResistance = showStoredLevels && alertConfig ? alertConfig.resistance : resistance;
 
+  // Refs sempre atualizadas para o motor imperativo sem remontar o canvas
+  const overlayDataRef = useRef({
+    support: displayedSupport,
+    resistance: displayedResistance,
+    currentPrice,
+    currency,
+    theme,
+  });
+  const markerAssetRef = useRef(markerAsset);
+  const prevContextRef = useRef<{ assetKey: string; period: string } | null>(null);
+  const bodyScrollLockRef = useRef<{ scrollY: number; active: boolean }>({ scrollY: 0, active: false });
+
   useEffect(() => {
-    setViewport({
-      horizontal: { start: 0, visibleCount: DEFAULT_VISIBLE_CANDLES, followLatest: true },
-      vertical: { mode: "auto", range: null },
-    });
-    setHoveredIndex(null);
+    overlayDataRef.current = {
+      support: displayedSupport,
+      resistance: displayedResistance,
+      currentPrice,
+      currency,
+      theme,
+    };
+    engineRef.current?.draw();
+  }, [displayedSupport, displayedResistance, currentPrice, currency, theme]);
+
+  useEffect(() => {
+    markerAssetRef.current = markerAsset;
+  }, [markerAsset]);
+
+  useEffect(() => {
+    setSearchMarket(market);
+  }, [market]);
+
+  useEffect(() => {
+    setSearchFeedback("");
   }, [ticker, period]);
 
-  const totalCandles = candles.length;
-  const horizontal = useMemo(() => {
-    const normalized = clampViewport(viewport.horizontal, totalCandles);
-    return {
-      ...normalized,
-      followLatest: viewport.horizontal.followLatest,
-      start: viewport.horizontal.followLatest
-        ? Math.max(0, totalCandles - normalized.visibleCount)
-        : normalized.start,
-    };
-  }, [totalCandles, viewport.horizontal]);
-  const visibleCandles = useMemo(
-    () => candles.slice(horizontal.start, horizontal.start + horizontal.visibleCount),
-    [candles, horizontal.start, horizontal.visibleCount],
-  );
-  const automaticRange = useMemo(
-    () => getAutoPriceRange(visibleCandles, horizontal.followLatest ? currentPrice : undefined),
-    [visibleCandles, horizontal.followLatest, currentPrice],
-  );
-  const priceBounds = useMemo(
-    () => getPriceBounds(candles, horizontal.followLatest ? currentPrice : undefined) ?? automaticRange,
-    [candles, horizontal.followLatest, currentPrice, automaticRange],
-  );
-  const activeRange = viewport.vertical.mode === "manual" && viewport.vertical.range
-    ? viewport.vertical.range
-    : automaticRange;
-  const geometry = useMemo(
-    () => buildPriceGeometry(visibleCandles, visibleCandles.length, activeRange ?? undefined),
-    [visibleCandles, activeRange],
-  );
+  // Hidratação segura de tema e detecção de dispositivo touch (somente client)
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(CHART_THEME_KEY);
+      if (saved === "light" || saved === "dark") {
+        setTheme(saved);
+      }
+    } catch {
+      // localStorage indisponível
+    }
 
-  const finishInteraction = useCallback(() => {
-    const interaction = interactionRef.current;
-    const pinch = pinchRef.current;
-    interactionRef.current = null;
-    pinchRef.current = null;
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    if (interaction && interaction.target.hasPointerCapture(interaction.pointerId)) {
-      interaction.target.releasePointerCapture(interaction.pointerId);
-    }
-    if (pinch) {
-      pinch.pointerIds.forEach((pointerId) => {
-        if (pinch.target.hasPointerCapture(pointerId)) pinch.target.releasePointerCapture(pointerId);
-      });
-    }
-    touchPointsRef.current.clear();
+    const mq = window.matchMedia?.("(hover: none) and (pointer: coarse)");
+    const updateTouch = () => {
+      setIsTouchDevice(Boolean(mq?.matches || window.innerWidth <= 768));
+    };
+    updateTouch();
+    mq?.addEventListener?.("change", updateTouch);
+    window.addEventListener("resize", updateTouch);
+    return () => {
+      mq?.removeEventListener?.("change", updateTouch);
+      window.removeEventListener("resize", updateTouch);
+    };
   }, []);
 
-  const applyInteraction = useCallback(() => {
-    frameRef.current = null;
-    const interaction = interactionRef.current;
-    const pinch = pinchRef.current;
-    if (pinch && priceBounds) {
-      const factor = pinch.startDistance / Math.max(pinch.currentDistance, 1);
-      const nextHorizontal = zoomViewport(pinch.baseHorizontal, pinch.anchorRatio, factor, totalCandles);
-      setViewport((current) => ({ ...current, horizontal: { ...nextHorizontal, followLatest: false } }));
-      return;
-    }
-    if (!interaction || !priceBounds) return;
-
-    if (interaction.kind === "pan") {
-      const indexDelta = -(interaction.currentX - interaction.startX) * interaction.baseHorizontal.visibleCount / Math.max(interaction.width, 1);
-      const nextHorizontal = panViewport(interaction.baseHorizontal, indexDelta, totalCandles);
-      setViewport((current) => ({
-        ...current,
-        horizontal: { ...nextHorizontal, followLatest: false },
-      }));
-      return;
-    }
-
-    const priceDelta = -(interaction.currentY - interaction.startY) * (interaction.baseRange.max - interaction.baseRange.min) / Math.max(interaction.height, 1);
-    const nextRange = panPriceRange(interaction.baseRange, priceDelta, priceBounds);
-    setViewport((current) => ({
-      ...current,
-      vertical: { mode: "manual", range: nextRange },
-    }));
-  }, [priceBounds, totalCandles]);
-
-  const scheduleInteraction = useCallback(() => {
-    if (frameRef.current !== null) return;
-    frameRef.current = requestAnimationFrame(applyInteraction);
-  }, [applyInteraction]);
-
+  // Instância encapsulada do controlador de sync V2 (sem vazar entre montagens/HMR)
   useEffect(() => {
-    const finish = () => finishInteraction();
-    const handleVisibility = () => {
-      if (document.visibilityState !== "visible") finishInteraction();
-    };
-    window.addEventListener("blur", finish);
-    document.addEventListener("visibilitychange", handleVisibility);
-    return () => {
-      window.removeEventListener("blur", finish);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      finishInteraction();
-    };
-  }, [finishInteraction]);
-
-  const startInteraction = (kind: Interaction["kind"], event: React.PointerEvent<HTMLDivElement>) => {
-    if ((!event.isPrimary && event.pointerType !== "touch") || !activeRange) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    if (event.pointerType === "touch") {
-      touchPointsRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (touchPointsRef.current.size >= 2) {
-        const points = [...touchPointsRef.current.entries()].slice(0, 2);
-        const first = points[0][1];
-        const second = points[1][1];
-        const distance = Math.hypot(second.x - first.x, second.y - first.y);
-        interactionRef.current = null;
-        if (frameRef.current !== null) {
-          cancelAnimationFrame(frameRef.current);
-          frameRef.current = null;
+    const controller = createMarkersSyncController({
+      onRemoteDrawings(targetAsset, drawings) {
+        if (targetAsset === markerAssetRef.current) {
+          engineRef.current?.setDrawings(drawings);
         }
-        for (const pointerId of [points[0][0], points[1][0]]) {
-          if (!event.currentTarget.hasPointerCapture(pointerId)) {
-            try {
-              event.currentTarget.setPointerCapture(pointerId);
-            } catch {
-              // The pointer may have ended between the two pointerdown events.
-            }
+      },
+      onSyncStatusChange(targetAsset, status) {
+        if (targetAsset === markerAssetRef.current) {
+          setSyncStatus(status);
+        }
+      },
+    });
+    syncRef.current = controller;
+    return () => {
+      controller.destroy();
+      if (syncRef.current === controller) {
+        syncRef.current = null;
+      }
+    };
+  }, []);
+
+  // Montagem única do motor Canvas 2D (zero remount no tick ao vivo)
+  useEffect(() => {
+    const panel = containerRef.current;
+    if (!panel) return;
+
+    const drawOverlay = ({ ctx, width, bottom, plot, low, high, y }: ChartOverlayContext) => {
+      const {
+        support: sup,
+        resistance: res,
+        currentPrice: cur,
+        currency: curCcy,
+        theme: activeTheme,
+      } = overlayDataRef.current;
+
+      const isLight = activeTheme === "light";
+      const resColor = isLight ? "#d92b4b" : "#ff5b67";
+      const supColor = isLight ? "#008f5a" : "#2ee8c2";
+      const priceColor = isLight ? "#1d6fe2" : "#4aa8ff";
+      const labelBg = isLight ? "rgba(255,255,255,0.9)" : "rgba(13,21,18,0.88)";
+
+      ctx.save();
+      try {
+        ctx.beginPath();
+        ctx.rect(0, 0, plot, bottom);
+        ctx.clip();
+
+        const drawLevelLine = (value: number, stroke: string, labelText?: string) => {
+          if (!(value > 0) || !Number.isFinite(value)) return;
+          if (value < low || value > high) return;
+          const py = y(value);
+          if (!Number.isFinite(py) || py < 0 || py > bottom) return;
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1.25;
+          ctx.moveTo(0, py);
+          ctx.lineTo(plot, py);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          if (labelText) {
+            ctx.font = "700 9.5px system-ui, sans-serif";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "bottom";
+            const textW = ctx.measureText(labelText).width;
+            const boxY = Math.max(14, py - 2);
+            ctx.fillStyle = labelBg;
+            ctx.fillRect(4, boxY - 12, textW + 8, 13);
+            ctx.fillStyle = stroke;
+            ctx.fillText(labelText, 8, boxY - 1);
+          }
+          ctx.restore();
+        };
+
+        drawLevelLine(res, resColor, `Resistência ${formatChartPrice(res, curCcy)}`);
+        drawLevelLine(sup, supColor, `Suporte ${formatChartPrice(sup, curCcy)}`);
+        drawLevelLine(cur, priceColor);
+      } finally {
+        ctx.restore();
+      }
+
+      // Badge do preço atual no eixo Y
+      if (cur > 0 && Number.isFinite(cur) && cur >= low && cur <= high) {
+        const py = Math.max(9, Math.min(bottom - 9, y(cur)));
+        ctx.save();
+        ctx.font = "700 10.5px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = priceColor;
+        ctx.fillRect(plot + 1, py - 9, width - plot - 1, 18);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(formatChartPrice(cur, curCcy, (high - low) / 5), (plot + width) / 2, py, width - plot - 5);
+        ctx.restore();
+      }
+    };
+
+    const engine = mountChartEngine(panel, {
+      kind: "crypto",
+      candles: [],
+      currency: overlayDataRef.current.currency,
+      limit: 300,
+      compact: true,
+      nonNegative: true,
+      overlay: drawOverlay,
+      onReadoutChange: setReadout,
+      onScaleChange: setScale,
+      onDrawModeChange: setDrawMode,
+      onSelectionChange: setSelectedDrawingId,
+      onDrawingsChange(nextDrawings) {
+        const currentAsset = markerAssetRef.current;
+        void syncRef.current?.push(currentAsset, nextDrawings);
+      },
+    });
+
+    engineRef.current = engine;
+    return () => {
+      engine.destroy();
+      if (engineRef.current === engine) {
+        engineRef.current = null;
+      }
+    };
+  }, []);
+
+  // Atualização imperativa de candles (reseta viewport APENAS quando ativo ou período muda)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const prev = prevContextRef.current;
+    const contextChanged = !prev || prev.assetKey !== markerAsset || prev.period !== period;
+    prevContextRef.current = { assetKey: markerAsset, period };
+    engine.update({ candles, currency, nonNegative: true }, contextChanged);
+  }, [candles, currency, markerAsset, period]);
+
+  // Carga local + sync remoto V2 por ativo (sem timeframe) + polling discreto
+  useEffect(() => {
+    const controller = syncRef.current;
+    const engine = engineRef.current;
+    if (!controller || !engine) return;
+
+    const local = controller.loadLocal(markerAsset);
+    engine.setDrawings(local);
+    setSyncStatus(controller.getStatus(markerAsset));
+    void controller.pull(markerAsset);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void controller.pull(markerAsset);
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void controller.pull(markerAsset);
+      }
+    }, POLL_INTERVAL_MS);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      controller.abortPendingPull();
+    };
+  }, [markerAsset]);
+
+  // Atalhos globais seguros (Esc para sair de tela cheia/desenho, Delete/Backspace para apagar desenho)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      const engine = engineRef.current;
+      if (e.key === "Escape") {
+        if (engine?.getDrawMode()) {
+          engine.setDrawMode(null);
+          e.preventDefault();
+          return;
+        }
+        if (isFullscreen) {
+          const fsEl =
+            document.fullscreenElement ||
+            (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+          if (!fsEl) {
+            setIsFullscreen(false);
+            e.preventDefault();
           }
         }
-        pinchRef.current = {
-          startDistance: Math.max(distance, 1),
-          currentDistance: Math.max(distance, 1),
-          anchorRatio: ((first.x + second.x) / 2 - rect.left) / Math.max(rect.width, 1),
-          baseHorizontal: horizontal,
-          target: event.currentTarget,
-          pointerIds: [points[0][0], points[1][0]],
-        };
-        setViewport((current) => ({ ...current, horizontal: { ...current.horizontal, followLatest: false } }));
-        return;
-      }
-    }
-    interactionRef.current = {
-      kind,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      currentX: event.clientX,
-      currentY: event.clientY,
-      baseHorizontal: horizontal,
-      baseRange: activeRange,
-      width: rect.width,
-      height: rect.height,
-      target: event.currentTarget,
-    };
-    if (kind === "pan") {
-      setViewport((current) => ({ ...current, horizontal: { ...current.horizontal, followLatest: false } }));
-    } else {
-      setViewport((current) => ({ ...current, vertical: { mode: "manual", range: activeRange } }));
-    }
-  };
-
-  const moveInteraction = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "touch") {
-      const point = touchPointsRef.current.get(event.pointerId);
-      if (point) {
-        point.x = event.clientX;
-        point.y = event.clientY;
-      }
-      const pinch = pinchRef.current;
-      if (pinch) {
-        const first = touchPointsRef.current.get(pinch.pointerIds[0]);
-        const second = touchPointsRef.current.get(pinch.pointerIds[1]);
-        if (first && second) {
-          pinch.currentDistance = Math.max(Math.hypot(second.x - first.x, second.y - first.y), 1);
-          scheduleInteraction();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && engine?.getSelectedDrawingId()) {
+        if (engine.deleteSelectedDrawing()) {
+          e.preventDefault();
         }
-        return;
       }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen]);
+
+  // Sincronização da Fullscreen API nativa + lock de scroll no body compatível com iOS
+  useEffect(() => {
+    const onFsChange = () => {
+      const container = containerRef.current;
+      const fsEl =
+        document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+      if (container && fsEl === container) {
+        setIsFullscreen(true);
+      } else if (!fsEl) {
+        setIsFullscreen(false);
+      }
+      window.requestAnimationFrame(() => engineRef.current?.draw());
+    };
+
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isFullscreen) {
+      if (!bodyScrollLockRef.current.active) {
+        const scrollY = window.scrollY;
+        bodyScrollLockRef.current = { scrollY, active: true };
+        document.documentElement.classList.add("chartFullscreenLock");
+        document.body.classList.add("chartFullscreenLock");
+        document.body.style.top = `-${scrollY}px`;
+      }
+    } else if (bodyScrollLockRef.current.active) {
+      const { scrollY } = bodyScrollLockRef.current;
+      bodyScrollLockRef.current = { scrollY: 0, active: false };
+      document.documentElement.classList.remove("chartFullscreenLock");
+      document.body.classList.remove("chartFullscreenLock");
+      document.body.style.top = "";
+      window.scrollTo({ top: scrollY, behavior: "auto" });
     }
-    const interaction = interactionRef.current;
-    if (!interaction || interaction.pointerId !== event.pointerId) return;
-    interaction.currentX = event.clientX;
-    interaction.currentY = event.clientY;
-    scheduleInteraction();
+
+    const frame = window.requestAnimationFrame(() => engineRef.current?.draw());
+    return () => window.cancelAnimationFrame(frame);
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    return () => {
+      if (bodyScrollLockRef.current.active) {
+        const { scrollY } = bodyScrollLockRef.current;
+        bodyScrollLockRef.current = { scrollY: 0, active: false };
+        document.documentElement.classList.remove("chartFullscreenLock");
+        document.body.classList.remove("chartFullscreenLock");
+        document.body.style.top = "";
+        window.scrollTo({ top: scrollY, behavior: "auto" });
+      }
+    };
+  }, []);
+
+  const handleToggleTheme = () => {
+    const next: ChartTheme = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try {
+      window.localStorage.setItem(CHART_THEME_KEY, next);
+    } catch {
+      // ignorar
+    }
   };
 
-  const endInteraction = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "touch") touchPointsRef.current.delete(event.pointerId);
-    finishInteraction();
+  const handleScaleChange = (next: ChartScaleMode) => {
+    setScale(next);
+    engineRef.current?.setScale(next);
   };
 
-  const zoomHorizontal = (event: React.WheelEvent<HTMLDivElement>) => {
+  const handleGoToNow = () => {
+    engineRef.current?.goToNow();
+  };
+
+  const handleEnterFullscreen = async () => {
+    setIsFullscreen(true);
+    const el = containerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    try {
+      if (el?.requestFullscreen) {
+        await el.requestFullscreen();
+      } else if (el?.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Fallback CSS (.is-chart-fullscreen) já ativo — principal no iOS Safari
+    }
+  };
+
+  const handleExitFullscreen = async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // ignorar
+    } finally {
+      setIsFullscreen(false);
+    }
+  };
+
+  const handleToggleFullscreen = () => {
+    if (isFullscreen) {
+      void handleExitFullscreen();
+    } else {
+      void handleEnterFullscreen();
+    }
+  };
+
+  const handleToggleDrawMode = (mode: "hline" | "ray") => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setDrawMode(engine.getDrawMode() === mode ? null : mode);
+  };
+
+  const handleDeleteDrawings = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setDrawMode(null);
+    if (!engine.deleteSelectedDrawing()) {
+      engine.clearDrawings();
+    }
+  };
+
+  const stepAsset = (delta: number) => {
+    if (!assets.length || !onSelectAsset) return;
+    const currentIdx = assets.indexOf(ticker || asset);
+    const nextIdx =
+      currentIdx < 0
+        ? delta > 0
+          ? 0
+          : assets.length - 1
+        : (currentIdx + delta + assets.length) % assets.length;
+    onSelectAsset(assets[nextIdx]);
+  };
+
+  const handleFullscreenSearch = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    const anchorRatio = (event.clientX - rect.left) / Math.max(rect.width, 1);
-    const factor = event.deltaY > 0 ? 1.15 : 0.87;
-    setViewport((current) => {
-      const base = clampViewport(current.horizontal, totalCandles);
-      const next = zoomViewport(base, anchorRatio, factor, totalCandles);
-      return { ...current, horizontal: { ...next, followLatest: false } };
-    });
+    if (!onSearchAsset) return;
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchFeedback("Digite o código do ativo");
+      return;
+    }
+    const ok = onSearchAsset(trimmed, searchMarket);
+    if (ok === false) {
+      setSearchFeedback("Código de ativo inválido");
+      return;
+    }
+    setSearchFeedback("");
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
   };
 
-  const zoomVertical = (event: React.WheelEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    if (!priceBounds || !automaticRange) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const range = viewport.vertical.mode === "manual" && viewport.vertical.range ? viewport.vertical.range : automaticRange;
-    const anchorPrice = priceFromPlotY(event.clientY - rect.top, rect.height, range);
-    const factor = event.deltaY > 0 ? 1.15 : 0.87;
-    setViewport((current) => ({
-      ...current,
-      vertical: { mode: "manual", range: zoomPriceRange(range, anchorPrice, factor, priceBounds) },
-    }));
-  };
+  const fsSearchPlaceholder =
+    searchMarket === "B3" ? "PETR4" : searchMarket === "STOCKS" ? "NVDA" : "BTC";
+  const fsStatusMessage = searchFeedback || errorMessage;
+  const hasCandles = candles.length >= 2;
 
-  const adjustVerticalZoom = (factor: number) => {
-    if (!priceBounds || !automaticRange) return;
-    const range = viewport.vertical.mode === "manual" && viewport.vertical.range ? viewport.vertical.range : automaticRange;
-    const anchorPrice = (range.min + range.max) / 2;
-    setViewport((current) => ({
-      ...current,
-      vertical: { mode: "manual", range: zoomPriceRange(range, anchorPrice, factor, priceBounds) },
-    }));
-  };
-
-  const resetVerticalScale = () => setViewport((current) => ({ ...current, vertical: { mode: "auto", range: null } }));
-  const goToLatest = () => {
-    setViewport((current) => ({ ...current, horizontal: { ...current.horizontal, followLatest: true } }));
-    setHoveredIndex(null);
-  };
-
-  if (!geometry) {
-    return <div className="priceChart priceChartEmpty" aria-busy={loading}>
-      <span>{loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}</span>
-    </div>;
-  }
-
-  const selectedIndex = Math.min(hoveredIndex ?? geometry.candles.length - 1, geometry.candles.length - 1);
-  const selected = geometry.candles[selectedIndex];
-  const first = geometry.candles[0];
-  const middle = geometry.candles[Math.floor(geometry.candles.length / 2)];
-  const last = geometry.candles.at(-1)!;
-  const selectedTone = selected.direction === "up" ? "up" : "down";
-  const level = (value: number) => `${geometry.scale(value)}%`;
-  const levelPosition = (value: number) => {
-    const outside = value > geometry.max ? "above" : value < geometry.min ? "below" : null;
-    return { top: `${Math.max(0, Math.min(100, geometry.scale(value)))}%`, outside };
-  };
-  const resistancePosition = displayedResistance > 0 ? levelPosition(displayedResistance) : null;
-  const supportPosition = displayedSupport > 0 ? levelPosition(displayedSupport) : null;
-  const middleAxisCovered = currentPrice > 0 && Math.abs(geometry.scale(currentPrice) - 50) < 7;
-
-  return <div className="priceChart realPriceChart">
-    <div className="chartIdentity" aria-hidden="true"><b>{asset}</b><span>{period} · OHLC REAL</span></div>
-    <div className="chartViewportControls" aria-label="Controles do gráfico">
-      <button type="button" onClick={() => adjustVerticalZoom(0.87)} aria-label="Aumentar escala vertical" title="Aumentar escala vertical">Y+</button>
-      <button type="button" onClick={() => adjustVerticalZoom(1.15)} aria-label="Reduzir escala vertical" title="Reduzir escala vertical">Y−</button>
-      <button type="button" onClick={resetVerticalScale} aria-label="Autoescala vertical" title="Autoescala vertical">AUTO</button>
-      <button type="button" onClick={goToLatest} aria-label="Ir para o candle mais recente" title="Ir para o candle mais recente">ÚLTIMO</button>
-    </div>
-    <button type="button" onClick={() => toggleAlert(symbol, support, resistance, "GRAPH", period, currentPrice, atr)} className={`alertToggleBtn ${isAlertEnabled ? "active" : ""}`} aria-pressed={isAlertEnabled}>{isAlertEnabled ? "🔔 Alertas Ativos" : "🔕 Ativar Alertas"}</button>
-    <div className={`chartOhlc ${selectedTone}`} aria-live="polite">
-      <div className="chartOhlcMeta"><span>{formatOhlcDate(selected.time, period)}</span></div>
-      <dl>
-        <div><dt>A</dt><dd>{formatPriceNumber(selected.open)}</dd></div>
-        <div><dt>Máx</dt><dd>{formatPriceNumber(selected.high)}</dd></div>
-        <div><dt>Mín</dt><dd>{formatPriceNumber(selected.low)}</dd></div>
-        <div><dt>F</dt><dd>{formatPriceNumber(selected.close)}</dd></div>
-      </dl>
-    </div>
-    <div className="chartAxis" aria-hidden="true">
-      <span className="chartAxisCurrency">{currency}</span>
-      {Array.from({ length: 5 }, (_, index) => {
-        const position = index * 25;
-        const value = geometry.max - (geometry.max - geometry.min) * (position / 100);
-        return <span key={position} className={position === 50 && middleAxisCovered ? "axisMiddleHidden" : undefined} style={{ top: `${position}%` }}>{formatPriceNumber(value)}</span>;
-      })}
-    </div>
+  return (
     <div
-      ref={plotRef}
-      className="candlePlot"
-      onPointerDown={(event) => startInteraction("pan", event)}
-      onPointerMove={moveInteraction}
-      onPointerUp={endInteraction}
-      onPointerCancel={endInteraction}
-      onLostPointerCapture={finishInteraction}
-      onWheel={zoomHorizontal}
-      onMouseLeave={() => setHoveredIndex(null)}
+      ref={containerRef}
+      className={`priceChart realPriceChart chartV2 ${isFullscreen ? "is-chart-fullscreen" : ""}`}
+      data-chart-theme={theme}
+      aria-busy={loading}
     >
-      {resistancePosition && <div className={`priceLevel resistanceLevel${resistancePosition.outside ? " outOfRange" : ""}`} data-out-of-range={resistancePosition.outside ?? undefined} style={{ top: resistancePosition.top }}><span>Resistência · {formatAlertLevel(displayedResistance)}{resistancePosition.outside && <small> · fora da escala</small>}</span></div>}
-      {supportPosition && <div className={`priceLevel supportLevel${supportPosition.outside ? " outOfRange" : ""}`} data-out-of-range={supportPosition.outside ?? undefined} style={{ top: supportPosition.top }}><span>Suporte · {formatAlertLevel(displayedSupport)}{supportPosition.outside && <small> · fora da escala</small>}</span></div>}
-      {currentPrice > 0 && <div className="priceLevel currentPriceLevel" style={{ top: level(currentPrice) }} />}
-      {geometry.candles.map((candle, index) => <button
-        type="button"
-        key={`${candle.time}-${index}`}
-        className={`realCandle ${candle.direction} ${index === geometry.candles.length - 1 ? "forming" : ""}`}
-        style={{ left: `${index / geometry.candles.length * 100}%`, width: `${100 / geometry.candles.length}%` }}
-        onMouseEnter={() => setHoveredIndex(index)}
-        onFocus={() => setHoveredIndex(index)}
-        onBlur={() => setHoveredIndex(null)}
-        aria-label={`${formatDate(candle.time, period)}: abertura ${formatPrice(candle.open, currency)}, máxima ${formatPrice(candle.high, currency)}, mínima ${formatPrice(candle.low, currency)}, fechamento ${formatPrice(candle.close, currency)}`}
-      >
-        <i className="candleWick" style={{ top: `${candle.wickTop}%`, height: `${candle.wickHeight}%` }}/>
-        <b className="candleBody" style={{ top: `${candle.bodyTop}%`, height: `${candle.bodyHeight}%` }}/>
-      </button>)}
+      <div className="chartV2Toolbar">
+        <div className="chartV2Identity">
+          <strong>{asset}</strong>
+          {assetName && (
+            <em className="chartV2AssetName" title={assetName}>
+              {assetName}
+            </em>
+          )}
+          <span>
+            {period} · {currency}
+          </span>
+          {syncStatus === "unavailable" && (
+            <span className="chartV2SyncWarn" role="status">
+              Sync indisponível
+            </span>
+          )}
+        </div>
+
+        <div className="chartV2Actions">
+          {!isTouchDevice && (
+            <div className="chartV2DrawGroup" role="group" aria-label="Ferramentas de desenho">
+              <button
+                type="button"
+                className={`chartV2Btn ${drawMode === "hline" ? "active" : ""}`}
+                aria-pressed={drawMode === "hline"}
+                onClick={() => handleToggleDrawMode("hline")}
+                title="Linha horizontal (1 clique)"
+              >
+                Linha H
+              </button>
+              <button
+                type="button"
+                className={`chartV2Btn ${drawMode === "ray" ? "active" : ""}`}
+                aria-pressed={drawMode === "ray"}
+                onClick={() => handleToggleDrawMode("ray")}
+                title="Raio / linha de tendência (2 cliques)"
+              >
+                Raio
+              </button>
+              <button
+                type="button"
+                className="chartV2Btn"
+                onClick={handleDeleteDrawings}
+                title={selectedDrawingId ? "Apagar desenho selecionado" : "Limpar desenhos do ativo"}
+              >
+                Apagar
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="chartV2Btn chartV2ThemeBtn"
+            onClick={handleToggleTheme}
+            aria-pressed={theme === "dark"}
+            aria-label={theme === "dark" ? "Ativar modo claro no gráfico" : "Ativar modo escuro no gráfico"}
+            title={theme === "dark" ? "Modo claro (Dia)" : "Modo escuro (Noite)"}
+          >
+            {theme === "dark" ? "☀" : "☾"}
+          </button>
+
+          <select
+            className="chartV2Select"
+            data-scale
+            aria-label="Escala de preços"
+            value={scale}
+            onChange={(e) => handleScaleChange(e.target.value === "manual" ? "manual" : "auto")}
+          >
+            <option value="auto">Auto</option>
+            <option value="manual">Manual</option>
+          </select>
+
+          <button type="button" className="chartV2Btn" data-now onClick={handleGoToNow}>
+            Agora
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleAlert(symbol, support, resistance, "GRAPH", period, currentPrice, atr)}
+            className={`alertToggleBtn ${isAlertEnabled ? "active" : ""}`}
+            aria-pressed={isAlertEnabled}
+            title={
+              isAlertEnabled
+                ? "Desativar alertas de suporte e resistência"
+                : "Ativar alertas de suporte e resistência"
+            }
+          >
+            {isAlertEnabled ? "🔔 Alertas" : "🔕 Alertas"}
+          </button>
+
+          <button
+            type="button"
+            className={`chartV2Btn ${isFullscreen ? "chartV2ExitBtn" : ""}`}
+            data-fullscreen
+            onClick={handleToggleFullscreen}
+          >
+            {isFullscreen ? "Sair" : "Tela cheia"}
+          </button>
+        </div>
+      </div>
+
+      {isFullscreen && (
+        <div className="chartV2FsBar" role="toolbar" aria-label="Controles em tela cheia">
+          {onSearchAsset && (
+            <form className="chartV2FsSearch" onSubmit={handleFullscreenSearch}>
+              <select
+                className="chartV2Select chartV2FsMarket"
+                aria-label="Mercado da busca"
+                value={searchMarket}
+                onChange={(e) => {
+                  setSearchMarket(e.target.value as ChartMarket);
+                  setSearchFeedback("");
+                }}
+              >
+                <option value="CRIPTO">CRIPTO</option>
+                <option value="STOCKS">STOCKS</option>
+                <option value="B3">B3</option>
+              </select>
+              <input
+                className="chartV2FsInput"
+                type="search"
+                aria-label="Buscar ativo na tela cheia"
+                placeholder={fsSearchPlaceholder}
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value.toUpperCase());
+                  if (searchFeedback) setSearchFeedback("");
+                }}
+                enterKeyHint="search"
+                autoCapitalize="characters"
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <button type="submit" className="chartV2Btn chartV2FsSubmit">
+                Ir
+              </button>
+            </form>
+          )}
+
+          {onSearchAsset && (loading ? (
+            <span className="chartV2FsStatus loading" role="status" aria-live="polite">
+              Carregando…
+            </span>
+          ) : fsStatusMessage ? (
+            <span className="chartV2FsStatus error" role="alert">
+              {fsStatusMessage}
+            </span>
+          ) : null)}
+
+          {assets.length > 0 && onSelectAsset && (
+            <div className="chartV2FsAssets">
+              <button
+                type="button"
+                className="chartV2Btn"
+                onClick={() => stepAsset(-1)}
+                aria-label="Ativo anterior"
+              >
+                ‹
+              </button>
+              <div className="chartV2FsAssetList">
+                {assets.map((item) => {
+                  const active = item === (ticker || asset);
+                  return (
+                    <button
+                      key={`fs-asset-${item}`}
+                      type="button"
+                      className={`chartV2Chip ${active ? "active" : ""}`}
+                      aria-pressed={active}
+                      onClick={() => onSelectAsset(item)}
+                    >
+                      {displayAsset(item)}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className="chartV2Btn"
+                onClick={() => stepAsset(1)}
+                aria-label="Próximo ativo"
+              >
+                ›
+              </button>
+            </div>
+          )}
+
+          {periods.length > 0 && onChangePeriod && (
+            <div className="chartV2FsPeriods" role="group" aria-label="Timeframe em tela cheia">
+              {periods.map((p) => (
+                <button
+                  key={`fs-period-${p}`}
+                  type="button"
+                  className={`chartV2Chip ${period === p ? "active" : ""}`}
+                  aria-pressed={period === p}
+                  onClick={() => onChangePeriod(p)}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="chartV2Ohlc" aria-live="polite">
+        {readout ? (
+          <>
+            <span className="chartV2OhlcTime">
+              {formatOhlcDate(readout.time, period)}
+              {readout.pinned ? " · Fixado" : ""}
+            </span>
+            <dl>
+              <div>
+                <dt>Máx</dt>
+                <dd className="chartV2OhlcMax">{formatChartPrice(readout.high, currency)}</dd>
+              </div>
+              <div>
+                <dt>Mín</dt>
+                <dd className="chartV2OhlcMin">{formatChartPrice(readout.low, currency)}</dd>
+              </div>
+            </dl>
+          </>
+        ) : (
+          <span className="chartV2OhlcTime">
+            {loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}
+          </span>
+        )}
+      </div>
+
+      <div className="chartV2CanvasWrap">
+        <canvas
+          tabIndex={0}
+          aria-label={`Gráfico de candles de ${asset} no período ${period}`}
+        />
+        {!hasCandles && (
+          <div className="chartV2EmptyOverlay">
+            <span>{loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}</span>
+          </div>
+        )}
+      </div>
     </div>
-    <div
-      className="chartPriceScaleInteraction"
-      role="slider"
-      aria-label="Escala de preços. Arraste verticalmente ou use a roda do mouse."
-      aria-valuemin={geometry.min}
-      aria-valuemax={geometry.max}
-      aria-valuenow={(geometry.min + geometry.max) / 2}
-      onPointerDown={(event) => startInteraction("scale", event)}
-      onPointerMove={moveInteraction}
-      onPointerUp={endInteraction}
-      onPointerCancel={endInteraction}
-      onLostPointerCapture={finishInteraction}
-      onWheel={zoomVertical}
-    />
-    {currentPrice > 0 && <div className="priceTagLayer" aria-hidden="true">
-      <span className="priceTagCurrent" style={{ top: level(currentPrice) }}>{formatPriceNumber(currentPrice)}</span>
-    </div>}
-    <div className="chartDates" aria-hidden="true"><span>{formatDate(first.time, period)}</span><span>{formatDate(middle.time, period)}</span><span>{formatDate(last.time, period)}</span></div>
-  </div>;
+  );
 }

@@ -21,9 +21,7 @@ export default function RootLayout({children}:{children:React.ReactNode}){
    function gtag(){dataLayer.push(arguments);}
    gtag('js', new Date());
   `}</Script>
-  <Script src='/assets/js/bi-runtime.js' strategy="beforeInteractive" />
-  <Script src='/assets/js/widgets/fear-greed.js' strategy="beforeInteractive" />
-  <Script id="fear-greed-init" strategy="beforeInteractive">{`
+  <Script id="fear-greed-loader" strategy="afterInteractive">{`
    (() => {
     const initFearGreed = () => {
      if (document.getElementById('fng-root') && window.BIWidgets && window.BIWidgets.fearGreed && !window.__fngInitialized) {
@@ -31,8 +29,22 @@ export default function RootLayout({children}:{children:React.ReactNode}){
       window.BIWidgets.fearGreed();
      }
     };
-    if (document.readyState === 'complete') initFearGreed();
-    else window.addEventListener('load', initFearGreed, { once: true });
+    const loadScript = (src, onDone) => {
+     const existing = document.querySelector('script[data-bi-src="' + src + '"]');
+     if (existing) {
+      if (existing.dataset.biLoaded === '1') { onDone(); return; }
+      existing.addEventListener('load', onDone, { once: true });
+      return;
+     }
+     const s = document.createElement('script');
+     s.src = src;
+     s.dataset.biSrc = src;
+     s.addEventListener('load', () => { s.dataset.biLoaded = '1'; onDone(); }, { once: true });
+     document.body.appendChild(s);
+    };
+    loadScript('/assets/js/bi-runtime.js', () => {
+     loadScript('/assets/js/widgets/fear-greed.js', initFearGreed);
+    });
    })();
   `}</Script>
   {children}
