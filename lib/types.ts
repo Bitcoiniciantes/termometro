@@ -20,6 +20,7 @@ export type Candle = {
 
 export type MarketData = {
   asset: string;
+  assetName?: string;
   pair: string;
   source: string;
   updatedAt: number;

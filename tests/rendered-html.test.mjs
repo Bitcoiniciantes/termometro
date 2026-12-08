@@ -32,17 +32,29 @@ test("expõe o painel e o motor transparente", async () => {
   assert.match(analysis, /Força da tendência \(ADX\)/);
 });
 
-test("preserva o ciclo de ponteiros do pinch e o scroll vertical", async () => {
-  const [chart, styles] = await Promise.all([
+test("integra o motor gráfico V2 com gestos, tema, busca na tela cheia e proteção de stream", async () => {
+  const [chart, styles, alerts, page] = await Promise.all([
     readFile(new URL("../app/PriceStructureChart.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
+    readFile(new URL("../app/GlobalAlertContext.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
   ]);
-  assert.match(chart, /setPointerCapture\(event\.pointerId\)/);
-  assert.match(chart, /pointerIds\.forEach/);
-  assert.match(chart, /touchPointsRef\.current\.clear\(\)/);
-  assert.match(chart, /onPointerCancel=\{endInteraction\}/);
-  assert.match(chart, /onLostPointerCapture=\{finishInteraction\}/);
-  assert.match(styles, /\.candlePlot \{ touch-action:pan-y;/);
+  assert.match(chart, /mountChartEngine/);
+  assert.match(chart, /createMarkersSyncController/);
+  assert.match(chart, /data-chart-theme=\{theme\}/);
+  assert.match(chart, /chartV2OhlcMax/);
+  assert.match(chart, /chartV2OhlcMin/);
+  assert.match(chart, /chartV2FsSearch/);
+  assert.match(chart, /<option value="CRIPTO">CRIPTO<\/option>/);
+  assert.match(chart, /<option value="STOCKS">STOCKS<\/option>/);
+  assert.match(chart, /<option value="B3">B3<\/option>/);
+  assert.match(styles, /\.chartV2CanvasWrap canvas \{[\s\S]*?touch-action:\s*none;/);
+  assert.match(styles, /\.realPriceChart\.chartV2\.is-chart-fullscreen/);
+  assert.match(styles, /\.chartV2FsSearch/);
+  assert.match(alerts, /new CustomEvent\("PriceAlertTriggered"\)/);
+  assert.match(page, /currencyForAsset\(/);
+  assert.match(page, /isBinanceStreamTicker\(/);
+  assert.doesNotMatch(page, /staticAssets\[ticker\]\?\.currency\?\?"USDT"/);
 });
 
 test("consulta a fonte pública diretamente no navegador", async () => {

@@ -76,6 +76,16 @@ export function GlobalAlertProvider({
   const [configs, setConfigs] = useState<Record<string, AssetAlertConfig>>(PREDEFINED_ALERTS);
   const [activeAlerts, setActiveAlerts] = useState<TriggeredAlert[]>([]);
   const prevPricesRef = useRef<Record<string, number>>({});
+  const prevAlertIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const prevIds = prevAlertIdsRef.current;
+    const hasNewAlert = activeAlerts.some((alert) => !prevIds.has(alert.id));
+    prevAlertIdsRef.current = new Set(activeAlerts.map((alert) => alert.id));
+    if (hasNewAlert && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("PriceAlertTriggered"));
+    }
+  }, [activeAlerts]);
 
   useEffect(() => {
     const persisted = loadPersistedConfigs();
