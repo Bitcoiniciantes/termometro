@@ -96,6 +96,15 @@ export default function PriceStructureChart({
   const [searchMarket, setSearchMarket] = useState<ChartMarket>(market);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFeedback, setSearchFeedback] = useState("");
+  const [assetPopoverOpen, setAssetPopoverOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const shouldFocusSearchRef = useRef(false);
+  const assetPopoverRef = useRef<HTMLDivElement | null>(null);
+  const assetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const searchBtnRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const markerAsset = ticker || asset;
 
@@ -142,7 +151,59 @@ export default function PriceStructureChart({
 
   useEffect(() => {
     setSearchFeedback("");
+    setAssetPopoverOpen(false);
+    setMoreMenuOpen(false);
   }, [ticker, period]);
+
+  // Foca o input apenas quando o popover é aberto pela lupa
+  useEffect(() => {
+    if (!assetPopoverOpen || !shouldFocusSearchRef.current) return;
+    shouldFocusSearchRef.current = false;
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [assetPopoverOpen]);
+
+  // Fecha popovers ao clicar fora ou pressionar Esc
+  useEffect(() => {
+    if (!assetPopoverOpen && !moreMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        assetPopoverOpen &&
+        !assetPopoverRef.current?.contains(target) &&
+        !assetTriggerRef.current?.contains(target) &&
+        !searchBtnRef.current?.contains(target)
+      ) {
+        setAssetPopoverOpen(false);
+      }
+      if (
+        moreMenuOpen &&
+        !moreMenuRef.current?.contains(target) &&
+        !moreBtnRef.current?.contains(target)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setAssetPopoverOpen(false);
+      setMoreMenuOpen(false);
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [assetPopoverOpen, moreMenuOpen]);
 
   // Hidratação segura de tema e detecção de dispositivo touch (somente client)
   useEffect(() => {
@@ -196,7 +257,7 @@ export default function PriceStructureChart({
     const panel = containerRef.current;
     if (!panel) return;
 
-    const drawOverlay = ({ ctx, width, bottom, plot, low, high, y }: ChartOverlayContext) => {
+    const drawOverlay = ({ ctx, bottom, plot, low, high, y, registerAxisBadge }: ChartOverlayContext) => {
       const {
         support: sup,
         resistance: res,
@@ -209,7 +270,6 @@ export default function PriceStructureChart({
       const resColor = isLight ? "#d92b4b" : "#ff5b67";
       const supColor = isLight ? "#008f5a" : "#2ee8c2";
       const priceColor = isLight ? "#1d6fe2" : "#4aa8ff";
-      const labelBg = isLight ? "rgba(255,255,255,0.9)" : "rgba(13,21,18,0.88)";
 
       ctx.save();
       try {
@@ -217,7 +277,7 @@ export default function PriceStructureChart({
         ctx.rect(0, 0, plot, bottom);
         ctx.clip();
 
-        const drawLevelLine = (value: number, stroke: string, labelText?: string) => {
+        const drawLevelLine = (value: number, stroke: string) => {
           if (!(value > 0) || !Number.isFinite(value)) return;
           if (value < low || value > high) return;
           const py = y(value);
@@ -231,41 +291,36 @@ export default function PriceStructureChart({
           ctx.lineTo(plot, py);
           ctx.stroke();
           ctx.setLineDash([]);
-
-          if (labelText) {
-            ctx.font = "700 9.5px system-ui, sans-serif";
-            ctx.textAlign = "left";
-            ctx.textBaseline = "bottom";
-            const textW = ctx.measureText(labelText).width;
-            const boxY = Math.max(14, py - 2);
-            ctx.fillStyle = labelBg;
-            ctx.fillRect(4, boxY - 12, textW + 8, 13);
-            ctx.fillStyle = stroke;
-            ctx.fillText(labelText, 8, boxY - 1);
-          }
           ctx.restore();
         };
 
-        drawLevelLine(res, resColor, `Resistência ${formatChartPrice(res, curCcy)}`);
-        drawLevelLine(sup, supColor, `Suporte ${formatChartPrice(sup, curCcy)}`);
+        drawLevelLine(res, resColor);
+        drawLevelLine(sup, supColor);
         drawLevelLine(cur, priceColor);
       } finally {
         ctx.restore();
       }
 
-      // Badge do preço atual no eixo Y
-      if (cur > 0 && Number.isFinite(cur) && cur >= low && cur <= high) {
-        const py = Math.max(9, Math.min(bottom - 9, y(cur)));
-        ctx.save();
-        ctx.font = "700 10.5px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = priceColor;
-        ctx.fillRect(plot + 1, py - 9, width - plot - 1, 18);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(formatChartPrice(cur, curCcy, (high - low) / 5), (plot + width) / 2, py, width - plot - 5);
-        ctx.restore();
-      }
+      // Ancora badges de Resistência (R), Suporte (S) e Preço Atual no eixo Y
+      const step = (high - low) / 5;
+      const registerBadge = (
+        value: number,
+        prefix: string,
+        bg: string,
+        textColor: string,
+      ) => {
+        if (!(value > 0) || !Number.isFinite(value) || value < low || value > high) return;
+        const py = y(value);
+        if (!Number.isFinite(py)) return;
+        const label = `${prefix}${formatChartPrice(value, curCcy, step)}`;
+        if (typeof registerAxisBadge === "function") {
+          registerAxisBadge({ py, text: label, bg, color: textColor });
+        }
+      };
+
+      registerBadge(res, "R ", resColor, "#ffffff");
+      registerBadge(sup, "S ", supColor, isLight ? "#ffffff" : "#07100c");
+      registerBadge(cur, "", priceColor, "#ffffff");
     };
 
     const engine = mountChartEngine(panel, {
@@ -526,6 +581,7 @@ export default function PriceStructureChart({
       return;
     }
     setSearchFeedback("");
+    setAssetPopoverOpen(false);
     if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -562,6 +618,40 @@ export default function PriceStructureChart({
           )}
         </div>
 
+        <div className="chartV2LandscapeLeft">
+          <button
+            ref={assetTriggerRef}
+            type="button"
+            className="chartV2Btn chartV2AssetTrigger"
+            aria-expanded={assetPopoverOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              shouldFocusSearchRef.current = false;
+              setMoreMenuOpen(false);
+              setAssetPopoverOpen((open) => !open);
+            }}
+          >
+            <span>{asset}</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+
+          {periods.length > 0 && onChangePeriod && (
+            <div className="chartV2InlinePeriods" role="group" aria-label="Timeframe">
+              {periods.map((p) => (
+                <button
+                  key={`inline-period-${p}`}
+                  type="button"
+                  className={`chartV2PeriodGhost ${period === p ? "active" : ""}`}
+                  aria-pressed={period === p}
+                  onClick={() => onChangePeriod(p)}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="chartV2Actions">
           {!isTouchDevice && (
             <div className="chartV2DrawGroup" role="group" aria-label="Ferramentas de desenho">
@@ -593,6 +683,26 @@ export default function PriceStructureChart({
               </button>
             </div>
           )}
+
+          <button
+            ref={searchBtnRef}
+            type="button"
+            className="chartV2Btn chartV2SearchBtn"
+            aria-label="Buscar ativo"
+            aria-expanded={assetPopoverOpen}
+            aria-haspopup="dialog"
+            title="Buscar ativo"
+            onClick={() => {
+              shouldFocusSearchRef.current = !assetPopoverOpen;
+              setMoreMenuOpen(false);
+              setAssetPopoverOpen((open) => !open);
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </button>
 
           <button
             type="button"
@@ -631,7 +741,8 @@ export default function PriceStructureChart({
                 : "Ativar alertas de suporte e resistência"
             }
           >
-            {isAlertEnabled ? "🔔 Alertas" : "🔕 Alertas"}
+            <span aria-hidden="true">{isAlertEnabled ? "🔔" : "🔕"}</span>
+            <span className="chartV2AlertLabel"> Alertas</span>
           </button>
 
           <button
@@ -642,7 +753,154 @@ export default function PriceStructureChart({
           >
             {isFullscreen ? "Sair" : "Tela cheia"}
           </button>
+
+          <div className="chartV2MoreWrap">
+            <button
+              ref={moreBtnRef}
+              type="button"
+              className="chartV2Btn chartV2MoreBtn"
+              aria-label="Mais opções"
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                setAssetPopoverOpen(false);
+                setMoreMenuOpen((open) => !open);
+              }}
+            >
+              ⋮
+            </button>
+            {moreMenuOpen && (
+              <div ref={moreMenuRef} className="chartV2MoreMenu" role="menu" aria-label="Opções do gráfico">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chartV2MoreItem"
+                  onClick={() => {
+                    handleToggleTheme();
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <span>{theme === "dark" ? "☀ Modo claro" : "☾ Modo escuro"}</span>
+                </button>
+                <div className="chartV2MoreScaleGroup" role="group" aria-label="Escala de preços">
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={scale === "auto"}
+                    className={`chartV2MoreItem ${scale === "auto" ? "active" : ""}`}
+                    onClick={() => {
+                      handleScaleChange("auto");
+                      setMoreMenuOpen(false);
+                    }}
+                  >
+                    Escala: Auto
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={scale === "manual"}
+                    className={`chartV2MoreItem ${scale === "manual" ? "active" : ""}`}
+                    onClick={() => {
+                      handleScaleChange("manual");
+                      setMoreMenuOpen(false);
+                    }}
+                  >
+                    Escala: Manual
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`chartV2MoreItem ${isFullscreen ? "danger" : ""}`}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleToggleFullscreen();
+                  }}
+                >
+                  <span>{isFullscreen ? "Sair da tela cheia" : "Tela cheia"}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+
+        {assetPopoverOpen && (
+          <div
+            ref={assetPopoverRef}
+            className="chartV2AssetPopover"
+            role="dialog"
+            aria-label="Selecionar ou buscar ativo"
+          >
+            {onSearchAsset && (
+              <form className="chartV2PopoverSearch" onSubmit={handleFullscreenSearch}>
+                <select
+                  className="chartV2Select chartV2FsMarket"
+                  aria-label="Mercado da busca"
+                  value={searchMarket}
+                  onChange={(e) => {
+                    setSearchMarket(e.target.value as ChartMarket);
+                    setSearchFeedback("");
+                  }}
+                >
+                  <option value="CRIPTO">CRIPTO</option>
+                  <option value="STOCKS">STOCKS</option>
+                  <option value="B3">B3</option>
+                </select>
+                <input
+                  ref={searchInputRef}
+                  className="chartV2FsInput"
+                  type="search"
+                  aria-label="Buscar ativo"
+                  placeholder={fsSearchPlaceholder}
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value.toUpperCase());
+                    if (searchFeedback) setSearchFeedback("");
+                  }}
+                  enterKeyHint="search"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <button type="submit" className="chartV2Btn chartV2FsSubmit">
+                  Ir
+                </button>
+              </form>
+            )}
+
+            {onSearchAsset && (loading ? (
+              <span className="chartV2FsStatus loading" role="status" aria-live="polite">
+                Carregando…
+              </span>
+            ) : fsStatusMessage ? (
+              <span className="chartV2FsStatus error" role="alert">
+                {fsStatusMessage}
+              </span>
+            ) : null)}
+
+            {assets.length > 0 && onSelectAsset && (
+              <div className="chartV2PopoverAssets" role="list" aria-label="Ativos favoritos">
+                {assets.map((item) => {
+                  const active = item === (ticker || asset);
+                  return (
+                    <button
+                      key={`pop-asset-${item}`}
+                      type="button"
+                      className={`chartV2Chip ${active ? "active" : ""}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        onSelectAsset(item);
+                        setAssetPopoverOpen(false);
+                      }}
+                    >
+                      {displayAsset(item)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {isFullscreen && (
@@ -748,46 +1006,48 @@ export default function PriceStructureChart({
         </div>
       )}
 
-      <div className="chartV2Ohlc" aria-live="polite">
-        {readout ? (
-          <>
-            <span className="chartV2OhlcTime">
-              {formatOhlcDate(readout.time, period)}
-              {readout.pinned ? " · Fixado" : ""}
-            </span>
-            <dl>
-              <div>
-                <dt>Máx</dt>
-                <dd className="chartV2OhlcMax">{formatChartPrice(readout.high, currency)}</dd>
-              </div>
-              <div>
-                <dt>Mín</dt>
-                <dd className="chartV2OhlcMin">{formatChartPrice(readout.low, currency)}</dd>
-              </div>
-            </dl>
-          </>
-        ) : (
-          <span className="chartV2OhlcTime">
-            {loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}
-          </span>
-        )}
-      </div>
-
       <div className="chartV2CanvasWrap">
-        {isFullscreen && (
-          <div className="chartV2FsWatermark" aria-hidden="true">
-            {watermarkLabel}
-          </div>
-        )}
-        <canvas
-          tabIndex={0}
-          aria-label={`Gráfico de candles de ${asset} no período ${period}`}
-        />
-        {!hasCandles && (
-          <div className="chartV2EmptyOverlay">
-            <span>{loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}</span>
-          </div>
-        )}
+        <div className="chartV2Ohlc" aria-live="polite">
+          {readout ? (
+            <>
+              <span className="chartV2OhlcTime">
+                {formatOhlcDate(readout.time, period)}
+                {readout.pinned ? " · Fixado" : ""}
+              </span>
+              <dl>
+                <div>
+                  <dt>Máx</dt>
+                  <dd className="chartV2OhlcMax">{formatChartPrice(readout.high, currency)}</dd>
+                </div>
+                <div>
+                  <dt>Mín</dt>
+                  <dd className="chartV2OhlcMin">{formatChartPrice(readout.low, currency)}</dd>
+                </div>
+              </dl>
+            </>
+          ) : (
+            <span className="chartV2OhlcTime">
+              {loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}
+            </span>
+          )}
+        </div>
+
+        <div className="chartV2CanvasStage">
+          {isFullscreen && (
+            <div className="chartV2FsWatermark" aria-hidden="true">
+              {watermarkLabel}
+            </div>
+          )}
+          <canvas
+            tabIndex={0}
+            aria-label={`Gráfico de candles de ${asset} no período ${period}`}
+          />
+          {!hasCandles && (
+            <div className="chartV2EmptyOverlay">
+              <span>{loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}</span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

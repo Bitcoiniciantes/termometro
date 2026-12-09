@@ -34,6 +34,13 @@ export type ChartWindowStats = {
   change: number | null;
 };
 
+export type ChartAxisBadge = {
+  py: number;
+  text: string;
+  bg: string;
+  color?: string;
+};
+
 export type ChartOverlayContext = {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -43,6 +50,7 @@ export type ChartOverlayContext = {
   low: number;
   high: number;
   y: (value: number) => number;
+  registerAxisBadge?: (badge: ChartAxisBadge) => void;
 };
 
 export type ChartReadout = {
@@ -661,7 +669,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    plot = Math.max(1, width - (options.axisWidth ?? (width < 600 ? 68 : 86)));
+    plot = Math.max(1, width - (options.axisWidth ?? (width < 600 ? 84 : 98)));
     bottom = Math.max(28, height - 30);
 
     const visible = view.visible;
@@ -720,11 +728,8 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       ctx.globalAlpha = 1;
     };
 
-    // Grade horizontal + rótulos do eixo Y
-    ctx.font = "11.5px system-ui, sans-serif";
-    ctx.fillStyle = mutedColor;
-    ctx.textAlign = "start";
-    ctx.textBaseline = "alphabetic";
+    // Grade horizontal (rótulos do eixo Y são desenhados após coletar badges ativos)
+    const yTicks: Array<{ py: number; label: string }> = [];
     for (let i = 0; i <= 5; i += 1) {
       const price = low + ((high - low) * i) / 5;
       const py = y(price);
@@ -733,8 +738,10 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
         strokeLine(0, py, plot, py, gridColor);
         ctx.globalAlpha = 1;
       }
-      const label = formatChartPrice(price, currency, (high - low) / 5);
-      ctx.fillText(label, plot + 6, py + 4, width - plot - 8);
+      yTicks.push({
+        py,
+        label: formatChartPrice(price, currency, (high - low) / 5),
+      });
     }
 
     strokeGrid(plot, 0, plot, bottom);
@@ -975,20 +982,106 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     }
 
     // Overlay externo (S/R do Termômetro 2.0 + preço atual)
-    options.overlay?.({ ctx, width, height, bottom, plot, low, high, y });
+    const registeredAxisBadges: ChartAxisBadge[] = [];
+    options.overlay?.({
+      ctx,
+      width,
+      height,
+      bottom,
+      plot,
+      low,
+      high,
+      y,
+      registerAxisBadge(badge) {
+        if (Number.isFinite(badge.py)) {
+          registeredAxisBadges.push(badge);
+        }
+      },
+    });
+
+    // Resolução de colisão vertical entre badges do eixo Y (espaçamento mínimo ~18px)
+    const minBadgeGap = 18;
+    const minBadgeY = 9;
+    const maxBadgeY = Math.max(minBadgeY, bottom - 9);
+    const resolvedAxisBadges = registeredAxisBadges
+      .map((badge) => ({
+        ...badge,
+        drawY: clamp(badge.py, minBadgeY, maxBadgeY),
+      }))
+      .sort((a, b) => a.drawY - b.drawY);
+
+    for (let i = 1; i < resolvedAxisBadges.length; i += 1) {
+      resolvedAxisBadges[i].drawY = Math.max(
+        resolvedAxisBadges[i].drawY,
+        resolvedAxisBadges[i - 1].drawY + minBadgeGap,
+      );
+    }
+    if (resolvedAxisBadges.length > 0) {
+      const last = resolvedAxisBadges.length - 1;
+      resolvedAxisBadges[last].drawY = Math.min(resolvedAxisBadges[last].drawY, maxBadgeY);
+      for (let i = last - 1; i >= 0; i -= 1) {
+        resolvedAxisBadges[i].drawY = Math.min(
+          resolvedAxisBadges[i].drawY,
+          resolvedAxisBadges[i + 1].drawY - minBadgeGap,
+        );
+      }
+      resolvedAxisBadges[0].drawY = Math.max(resolvedAxisBadges[0].drawY, minBadgeY);
+    }
+
+    // Posições Y de todos os badges ativos para omitir ticks próximos (~16px)
+    const activeBadgeYs: number[] = [
+      ...resolvedAxisBadges.map((b) => b.drawY),
+      ...hlineBadges.map((b) => clamp(b.py, 9, bottom - 9)),
+    ];
+    if (priceY != null && pointerPrice != null) {
+      activeBadgeYs.push(clamp(priceY, 9, bottom - 9));
+    }
+
+    // Rótulos numéricos do eixo Y (omitindo ticks próximos de qualquer badge ativo)
+    ctx.save();
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.fillStyle = mutedColor;
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
+    for (const tick of yTicks) {
+      if (activeBadgeYs.some((by) => Math.abs(by - tick.py) < 16)) continue;
+      ctx.fillText(tick.label, plot + 6, tick.py + 4, width - plot - 10);
+    }
+    ctx.restore();
+
+    // Desenha badges de S/R e Preço Atual resolvidos no eixo Y
+    if (resolvedAxisBadges.length) {
+      ctx.save();
+      ctx.font = "700 10px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const badgeW = width - plot - 1;
+      const badgeCenterX = plot + 1 + badgeW / 2;
+      const maxTextW = Math.max(12, badgeW - 6);
+      for (const b of resolvedAxisBadges) {
+        ctx.fillStyle = b.bg;
+        ctx.fillRect(plot + 1, b.drawY - 9, badgeW, 18);
+        ctx.fillStyle = b.color ?? "#ffffff";
+        ctx.fillText(b.text, badgeCenterX, b.drawY, maxTextW);
+      }
+      ctx.restore();
+    }
 
     // Badges de hline no eixo Y
     if (hlineBadges.length) {
       ctx.save();
-      ctx.font = "600 10.5px system-ui, sans-serif";
+      ctx.font = "600 10px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+      const badgeW = width - plot - 1;
+      const badgeCenterX = plot + 1 + badgeW / 2;
+      const maxTextW = Math.max(12, badgeW - 6);
       for (const b of hlineBadges) {
         const by = clamp(b.py, 9, bottom - 9);
         ctx.fillStyle = b.color;
-        ctx.fillRect(plot + 1, by - 8.5, width - plot - 1, 17);
+        ctx.fillRect(plot + 1, by - 8.5, badgeW, 17);
         ctx.fillStyle = "#ffffff";
-        ctx.fillText(formatChartPrice(b.price, currency, (high - low) / 5), (plot + width) / 2, by, width - plot - 5);
+        ctx.fillText(formatChartPrice(b.price, currency, (high - low) / 5), badgeCenterX, by, maxTextW);
       }
       ctx.restore();
     }
@@ -996,13 +1089,17 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     // Badge do preço da mira no eixo Y
     if (priceY != null && pointerPrice != null) {
       ctx.save();
-      ctx.font = "600 11px system-ui, sans-serif";
+      const clampedY = clamp(priceY, 9, bottom - 9);
+      const badgeW = width - plot - 1;
+      const badgeCenterX = plot + 1 + badgeW / 2;
+      const maxTextW = Math.max(12, badgeW - 6);
+      ctx.font = "600 10.5px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillStyle = accentColor;
-      ctx.fillRect(plot + 1, priceY - 9, width - plot - 1, 18);
+      ctx.fillRect(plot + 1, clampedY - 9, badgeW, 18);
       ctx.fillStyle = surfaceColor;
-      ctx.fillText(formatChartPrice(pointerPrice, currency, (high - low) / 5), (plot + width) / 2, priceY, width - plot - 5);
+      ctx.fillText(formatChartPrice(pointerPrice, currency, (high - low) / 5), badgeCenterX, clampedY, maxTextW);
       ctx.restore();
     }
 
