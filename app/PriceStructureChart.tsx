@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   formatChartPrice,
   formatVisibleExtremesPct,
+  hasValidQuoteVolumeFlow,
   mountChartEngine,
   visibleExtremesLabel,
   type ChartDrawMode,
@@ -96,6 +97,7 @@ export default function PriceStructureChart({
   const [readout, setReadout] = useState<ChartReadout | null>(null);
   const [windowStats, setWindowStats] = useState<ChartWindowStats | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showFsVolume, setShowFsVolume] = useState(true);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("ready");
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [searchMarket, setSearchMarket] = useState<ChartMarket>(market);
@@ -112,6 +114,9 @@ export default function PriceStructureChart({
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const markerAsset = ticker || asset;
+  const isEligibleCrypto =
+    market === "CRIPTO" && currency === "USDT" && hasValidQuoteVolumeFlow(candles);
+  const volumeSubpanelActive = isFullscreen && isEligibleCrypto && showFsVolume;
 
   // Preserva integralmente a lógica de alertas e níveis S/R do Termômetro 2.0:
   // usa níveis congelados/armazenados quando o alerta não é PREDEFINED e coincide com o período atual.
@@ -364,8 +369,15 @@ export default function PriceStructureChart({
     const prev = prevContextRef.current;
     const contextChanged = !prev || prev.assetKey !== markerAsset || prev.period !== period;
     prevContextRef.current = { assetKey: markerAsset, period };
-    engine.update({ candles, currency, nonNegative: true }, contextChanged);
-  }, [candles, currency, markerAsset, period]);
+    engine.update(
+      { candles, currency, nonNegative: true, showVolumeSubpanel: volumeSubpanelActive },
+      contextChanged,
+    );
+  }, [candles, currency, markerAsset, period, volumeSubpanelActive]);
+
+  useEffect(() => {
+    engineRef.current?.setShowVolumeSubpanel(volumeSubpanelActive);
+  }, [volumeSubpanelActive]);
 
   // Carga local + sync remoto V2 por ativo (sem timeframe) + polling discreto
   useEffect(() => {
@@ -823,6 +835,21 @@ export default function PriceStructureChart({
                     Escala: Manual
                   </button>
                 </div>
+                {isFullscreen && isEligibleCrypto && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={showFsVolume}
+                    className={`chartV2MoreItem ${showFsVolume ? "active" : ""}`}
+                    onClick={() => {
+                      setShowFsVolume((v) => !v);
+                      setMoreMenuOpen(false);
+                    }}
+                  >
+                    <span>Vol C/V</span>
+                    <span>{showFsVolume ? "ON" : "OFF"}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -1019,6 +1046,18 @@ export default function PriceStructureChart({
                 </button>
               ))}
             </div>
+          )}
+
+          {isEligibleCrypto && (
+            <button
+              type="button"
+              className={`chartV2Chip chartV2VolToggle ${showFsVolume ? "active" : ""}`}
+              aria-pressed={showFsVolume}
+              onClick={() => setShowFsVolume((v) => !v)}
+              title="Alternar subpainel de Volume Financeiro C/V (USDT) + MA 20"
+            >
+              Vol C/V
+            </button>
           )}
         </div>
       )}

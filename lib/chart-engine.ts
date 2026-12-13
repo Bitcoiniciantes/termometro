@@ -5,6 +5,9 @@ export type ChartCandle = {
   low: number;
   close: number;
   volume?: number;
+  quoteVolume?: number;
+  buyQuoteVolume?: number;
+  sellQuoteVolume?: number;
 };
 
 export type ChartRayDrawing = {
@@ -85,6 +88,7 @@ export type ChartEngineOptions = {
   axisWidth?: number;
   compact?: boolean;
   nonNegative?: boolean;
+  showVolumeSubpanel?: boolean;
   navigationEnabled?: () => boolean;
   overlay?: (context: ChartOverlayContext) => void;
   onWindowStats?: (stats: ChartWindowStats | null, currency: string) => void;
@@ -99,6 +103,7 @@ export type ChartUpdatePayload = {
   candles: ChartCandle[];
   currency?: string;
   nonNegative?: boolean;
+  showVolumeSubpanel?: boolean;
 };
 
 export type ChartEngineInstance = {
@@ -108,6 +113,7 @@ export type ChartEngineInstance = {
   goToNow: () => void;
   setScale: (value: ChartScaleMode) => void;
   getScale: () => ChartScaleMode;
+  setShowVolumeSubpanel: (enabled: boolean) => void;
   setDrawings: (nextList: ChartDrawing[]) => void;
   getDrawings: () => ChartDrawing[];
   setDrawMode: (modeName: ChartDrawMode) => void;
@@ -242,6 +248,139 @@ export function visibleExtremesLabel(summary: VisibleExtremes): string {
   return summary.direction === "up" ? "Fundo-Topo:" : "Topo-Fundo:";
 }
 
+export type ChartPanelLayout = {
+  priceTop: number;
+  priceBottom: number;
+  priceHeight: number;
+  volumeGap: number;
+  volumeTop: number;
+  volumeBottom: number;
+  volumeHeight: number;
+  xAxisTop: number;
+};
+
+export function hasCandleQuoteFlow(candle: ChartCandle | null | undefined): boolean {
+  return Boolean(
+    candle &&
+      typeof candle.quoteVolume === "number" &&
+      Number.isFinite(candle.quoteVolume) &&
+      candle.quoteVolume > 0 &&
+      typeof candle.buyQuoteVolume === "number" &&
+      Number.isFinite(candle.buyQuoteVolume) &&
+      candle.buyQuoteVolume >= 0 &&
+      typeof candle.sellQuoteVolume === "number" &&
+      Number.isFinite(candle.sellQuoteVolume) &&
+      candle.sellQuoteVolume >= 0,
+  );
+}
+
+export function hasValidQuoteVolumeFlow(candles: ChartCandle[]): boolean {
+  return Array.isArray(candles) && candles.some((candle) => hasCandleQuoteFlow(candle));
+}
+
+export function applyKlineQuoteVolume(
+  candle: ChartCandle,
+  rawQuote: unknown,
+  rawBuyQuote: unknown,
+): ChartCandle {
+  const quoteVolume = typeof rawQuote === "number" ? rawQuote : Number.parseFloat(String(rawQuote));
+  const parsedBuy = typeof rawBuyQuote === "number" ? rawBuyQuote : Number.parseFloat(String(rawBuyQuote));
+  if (!Number.isFinite(quoteVolume) || !Number.isFinite(parsedBuy) || quoteVolume <= 0 || parsedBuy < 0) {
+    return candle;
+  }
+  const buyQuoteVolume = Math.min(quoteVolume, parsedBuy);
+  const sellQuoteVolume = Math.max(0, quoteVolume - buyQuoteVolume);
+  return { ...candle, quoteVolume, buyQuoteVolume, sellQuoteVolume };
+}
+
+export function applyAggTradeQuoteVolume(
+  candle: ChartCandle,
+  price: number,
+  qty: number,
+  isBuyerMaker: boolean,
+): ChartCandle {
+  const notional = price * qty;
+  if (!Number.isFinite(notional) || notional <= 0) return candle;
+  const prevQuote = Number.isFinite(candle.quoteVolume) ? candle.quoteVolume! : 0;
+  const prevBuy = Number.isFinite(candle.buyQuoteVolume) ? candle.buyQuoteVolume! : 0;
+  const prevSell = Number.isFinite(candle.sellQuoteVolume) ? candle.sellQuoteVolume! : 0;
+  const quoteVolume = prevQuote + notional;
+  const buyQuoteVolume = isBuyerMaker ? prevBuy : prevBuy + notional;
+  const sellQuoteVolume = isBuyerMaker ? prevSell + notional : prevSell;
+  return { ...candle, quoteVolume, buyQuoteVolume, sellQuoteVolume };
+}
+
+export function computeQuoteVolumeMa20(candles: ChartCandle[]): Array<number | null> {
+  const result: Array<number | null> = new Array(candles.length).fill(null);
+  if (candles.length < 2) return result;
+  for (let i = 1; i < candles.length; i += 1) {
+    const start = Math.max(0, i - 19);
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j <= i; j += 1) {
+      const qv = candles[j]?.quoteVolume;
+      if (typeof qv === "number" && Number.isFinite(qv) && qv >= 0) {
+        sum += qv;
+        count += 1;
+      }
+    }
+    result[i] = count > 0 ? sum / count : null;
+  }
+  return result;
+}
+
+const compactUsdFormatter = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatCompactUsd(value: number): string {
+  if (!Number.isFinite(value)) return "$—";
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs >= 1e12) return `${sign}$${compactUsdFormatter.format(abs / 1e12)}T`;
+  if (abs >= 1e9) return `${sign}$${compactUsdFormatter.format(abs / 1e9)}B`;
+  if (abs >= 1e6) return `${sign}$${compactUsdFormatter.format(abs / 1e6)}M`;
+  if (abs >= 1e3) return `${sign}$${compactUsdFormatter.format(abs / 1e3)}k`;
+  return `${sign}$${compactUsdFormatter.format(abs)}`;
+}
+
+export function computeChartPanelLayout(
+  height: number,
+  width: number,
+  volumeActive: boolean,
+): ChartPanelLayout {
+  const usableHeight = Math.max(28, height - 30);
+  if (!volumeActive || usableHeight < 140) {
+    return {
+      priceTop: 0,
+      priceBottom: usableHeight,
+      priceHeight: usableHeight,
+      volumeGap: 0,
+      volumeTop: usableHeight,
+      volumeBottom: usableHeight,
+      volumeHeight: 0,
+      xAxisTop: usableHeight,
+    };
+  }
+  const volumeGap = 8;
+  const rawVolHeight = Math.round(usableHeight * 0.21);
+  const minVolHeight = width >= 600 && usableHeight >= 320 ? 64 : 44;
+  const maxAllowedVol = Math.max(0, usableHeight - 80 - volumeGap);
+  const volumeHeight = clamp(Math.max(minVolHeight, rawVolHeight), 0, maxAllowedVol);
+  const priceBottom = Math.max(28, usableHeight - volumeHeight - volumeGap);
+  return {
+    priceTop: 0,
+    priceBottom,
+    priceHeight: priceBottom,
+    volumeGap,
+    volumeTop: priceBottom + volumeGap,
+    volumeBottom: usableHeight,
+    volumeHeight,
+    xAxisTop: usableHeight,
+  };
+}
+
 export class Viewport {
   limit: number;
   candles: ChartCandle[];
@@ -311,7 +450,15 @@ export class Viewport {
     const last = this.candles[this.candles.length - 1];
     if (last && candle.time < last.time) return;
     if (last && candle.time === last.time) {
-      this.candles[this.candles.length - 1] = candle;
+      const preservedFlow =
+        candle.quoteVolume === undefined && hasCandleQuoteFlow(last)
+          ? {
+              quoteVolume: last.quoteVolume,
+              buyQuoteVolume: last.buyQuoteVolume,
+              sellQuoteVolume: last.sellQuoteVolume,
+            }
+          : {};
+      this.candles[this.candles.length - 1] = { ...preservedFlow, ...candle };
     } else {
       this.candles.push(candle);
     }
@@ -434,6 +581,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
 
   let currency = options.currency;
   let nonNegative = options.nonNegative === true;
+  let showVolumeSubpanel = options.showVolumeSubpanel === true;
   const compact = options.compact === true;
   const navigationEnabled = options.navigationEnabled ?? (() => true);
   const view = new Viewport(options.kind ?? "crypto", canvas.clientWidth || 800, sanitizeCandles(options.candles), options.limit);
@@ -444,6 +592,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
   let plot = 0;
   let dataWidth = 0;
   let bottom = 0;
+  let plotBottom = 0;
   let currentRange: [number, number] | null = null;
   let gesture: ActiveGesture | null = null;
   let hover: Point | null = null;
@@ -614,7 +763,12 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
   }
 
   const isInPlot = (p: Point | null): p is Point => Boolean(p && p.x >= 0 && p.x < plot && p.y >= 0 && p.y < bottom);
-  const withinPlot = (p: Point): Point => ({ x: clamp(p.x, 0, dataWidth), y: clamp(p.y, 0, bottom - 1) });
+  const isInChartPlot = (p: Point | null): p is Point =>
+    Boolean(p && p.x >= 0 && p.x < plot && p.y >= 0 && p.y < (plotBottom || bottom));
+  const withinPlot = (p: Point): Point => ({
+    x: clamp(p.x, 0, dataWidth),
+    y: clamp(p.y, 0, Math.max(0, (plotBottom || bottom) - 1)),
+  });
   const candleOffset = () => Math.round(view.start) - view.start;
   const candleIndex = (px: number, count: number) => clamp(Math.floor((px / dataWidth) * view.slots - candleOffset()), 0, count - 1);
 
@@ -754,7 +908,11 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     ctx.clearRect(0, 0, width, height);
 
     plot = Math.max(1, width - (options.axisWidth ?? (width < 600 ? 84 : 98)));
-    bottom = Math.max(28, height - 30);
+    const volumeRequested = showVolumeSubpanel && hasValidQuoteVolumeFlow(view.candles);
+    const layout = computeChartPanelLayout(height, width, volumeRequested);
+    const volumeActive = layout.volumeHeight > 0;
+    bottom = layout.priceBottom;
+    plotBottom = volumeActive ? layout.volumeBottom : layout.priceBottom;
 
     const visible = view.visible;
     const stats = summarizeCandles(visible);
@@ -828,8 +986,15 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       });
     }
 
-    strokeGrid(plot, 0, plot, bottom);
-    strokeGrid(0, bottom, width, bottom);
+    strokeGrid(plot, 0, plot, layout.xAxisTop);
+    strokeGrid(0, layout.xAxisTop, width, layout.xAxisTop);
+    if (volumeActive) {
+      ctx.globalAlpha = 0.45;
+      strokeLine(0, layout.priceBottom, width, layout.priceBottom, gridColor);
+      ctx.globalAlpha = 0.65;
+      strokeLine(0, layout.volumeTop, width, layout.volumeTop, gridColor);
+      ctx.globalAlpha = 1;
+    }
 
     // Eixo X (datas)
     const tickLabels = new Map<number, { label: string; bold: boolean }>();
@@ -886,7 +1051,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     for (const [index, tick] of tickLabels) {
       ctx.font = tick.bold ? "600 11.5px system-ui, sans-serif" : "11.5px system-ui, sans-serif";
       ctx.fillStyle = tick.bold ? inkColor : mutedColor;
-      ctx.fillText(tick.label, Math.max(20, Math.min(dataWidth - 20, x(index))), bottom + 19);
+      ctx.fillText(tick.label, Math.max(20, Math.min(dataWidth - 20, x(index))), layout.xAxisTop + 19);
     }
 
     ctx.font = "11.5px system-ui, sans-serif";
@@ -1040,14 +1205,15 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       // Mira (crosshair)
       const pinnedIndex = selected ? visible.findIndex((candle) => candle.time === selected!.time) : -1;
       const pointer = touchProbe || hover;
-      const inside = isInPlot(pointer);
+      const insidePrice = isInPlot(pointer);
+      const insideChart = isInChartPlot(pointer);
       const usePinned = !touchProbe && pinnedIndex >= 0;
       isPinned = usePinned;
-      activeIndex = usePinned ? pinnedIndex : inside ? candleIndex(pointer.x, visible.length) : visible.length - 1;
-      pointerPrice = usePinned ? selected!.price : inside ? priceAt(pointer.y) : null;
+      activeIndex = usePinned ? pinnedIndex : insideChart ? candleIndex(pointer.x, visible.length) : visible.length - 1;
+      pointerPrice = usePinned ? selected!.price : insidePrice ? priceAt(pointer.y) : null;
       priceY = pointerPrice != null && pointerPrice >= low && pointerPrice <= high ? y(pointerPrice) : null;
 
-      if (usePinned || inside) {
+      if (usePinned || insideChart) {
         ctx.setLineDash([4, 4]);
         if (touchProbe && visualPulseTimer != null) {
           ctx.setLineDash([]);
@@ -1063,6 +1229,202 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       }
     } finally {
       ctx.restore();
+    }
+
+    // Subpainel de Volume Financeiro C/V (USDT) + MA 20 (somente quando elegível e ativo)
+    if (volumeActive) {
+      const visibleStartIdx = Math.max(0, Math.round(view.start));
+      const ma20All = computeQuoteVolumeMa20(view.candles);
+      let maxQuoteVol = 0;
+      for (let i = 0; i < visible.length; i += 1) {
+        const c = visible[i];
+        if (hasCandleQuoteFlow(c)) {
+          if (c.quoteVolume! > maxQuoteVol) maxQuoteVol = c.quoteVolume!;
+        }
+        const maVal = ma20All[visibleStartIdx + i];
+        if (maVal != null && Number.isFinite(maVal) && maVal > maxQuoteVol) {
+          maxQuoteVol = maVal;
+        }
+      }
+
+      if (maxQuoteVol > 0) {
+        const volTopPad = 16;
+        const volPlotTop = layout.volumeTop + volTopPad;
+        const volPlotBottom = layout.volumeBottom - 2;
+        const volPlotH = Math.max(8, volPlotBottom - volPlotTop);
+        const volY = (val: number) => volPlotBottom - (val / maxQuoteVol) * volPlotH;
+
+        const pointer = touchProbe || hover;
+        const hasActiveFocus = isPinned || isInChartPlot(pointer);
+        const isLightTheme = panel.getAttribute?.("data-chart-theme") === "light";
+        const barW = Math.max(1.5, Math.min(10, step * 0.68));
+
+        ctx.save();
+        try {
+          ctx.beginPath();
+          ctx.rect(0, layout.volumeTop, plot, layout.volumeHeight);
+          ctx.clip();
+
+          // Linha tracejada suave em 50% de maxQuoteVol
+          const halfY = volY(maxQuoteVol * 0.5);
+          ctx.save();
+          ctx.setLineDash([3, 4]);
+          ctx.globalAlpha = 0.35;
+          strokeLine(0, halfY, plot, halfY, gridColor);
+          ctx.setLineDash([]);
+          ctx.restore();
+
+          // Barras únicas pelo vencedor do fluxo real (buyQuoteVolume >= sellQuoteVolume)
+          for (let i = 0; i < visible.length; i += 1) {
+            const c = visible[i];
+            if (!hasCandleQuoteFlow(c)) continue;
+            const cx = x(i);
+            const topY = volY(c.quoteVolume!);
+            const barH = Math.max(1, volPlotBottom - topY);
+            const isBuyWinner = c.buyQuoteVolume! >= c.sellQuoteVolume!;
+            const isFocusedBar = hasActiveFocus && i === activeIndex;
+            ctx.globalAlpha = isFocusedBar ? 0.98 : 0.72;
+            ctx.fillStyle = isBuyWinner ? upColor : downColor;
+            ctx.fillRect(cx - barW / 2, topY, barW, barH);
+          }
+          ctx.globalAlpha = 1;
+
+          // Linha MA 20 (referência de flush)
+          ctx.save();
+          ctx.strokeStyle = "rgba(250, 204, 21, 0.78)";
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          let startedMa = false;
+          for (let i = 0; i < visible.length; i += 1) {
+            const maVal = ma20All[visibleStartIdx + i];
+            if (maVal == null || !Number.isFinite(maVal)) {
+              startedMa = false;
+              continue;
+            }
+            const mx = x(i);
+            const my = volY(maVal);
+            if (!startedMa) {
+              ctx.moveTo(mx, my);
+              startedMa = true;
+            } else {
+              ctx.lineTo(mx, my);
+            }
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          // Crosshair vertical atravessando o subpainel de volume
+          if (hasActiveFocus) {
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            if (touchProbe && visualPulseTimer != null) {
+              ctx.setLineDash([]);
+              ctx.lineWidth = 2;
+              strokeLine(x(activeIndex), layout.volumeTop, x(activeIndex), layout.volumeBottom, accentColor);
+            } else {
+              strokeLine(x(activeIndex), layout.volumeTop, x(activeIndex), layout.volumeBottom, mutedColor);
+            }
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+
+          // Régua horizontal com snap no topo da barra de volume
+          const activeCandle = visible[activeIndex];
+          if (hasActiveFocus && hasCandleQuoteFlow(activeCandle)) {
+            const volumeTopY = volY(activeCandle.quoteVolume!);
+            ctx.save();
+            ctx.setLineDash([2, 3]);
+            strokeLine(0, volumeTopY, plot, volumeTopY, "rgba(226, 232, 240, 0.55)");
+            ctx.setLineDash([]);
+            ctx.fillStyle = isLightTheme ? "#0f172a" : "#f8fafc";
+            ctx.beginPath();
+            ctx.arc(x(activeIndex), volumeTopY, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          } else {
+            const lastVisible = visible[visible.length - 1];
+            if (hasCandleQuoteFlow(lastVisible)) {
+              const lastTopY = volY(lastVisible.quoteVolume!);
+              ctx.save();
+              ctx.setLineDash([2, 3]);
+              strokeLine(0, lastTopY, plot, lastTopY, "rgba(148, 163, 184, 0.22)");
+              ctx.setLineDash([]);
+              ctx.restore();
+            }
+          }
+
+          // HUD compacto no topo esquerdo do subpainel
+          const hudCandle = hasActiveFocus ? activeCandle : visible[visible.length - 1];
+          const hudIdx = hasActiveFocus ? activeIndex : visible.length - 1;
+          if (hasCandleQuoteFlow(hudCandle)) {
+            const qv = hudCandle.quoteVolume!;
+            const bq = hudCandle.buyQuoteVolume!;
+            const sq = hudCandle.sellQuoteVolume!;
+            const buyPct = qv > 0 ? Math.round((bq / qv) * 100) : 0;
+            const delta = bq - sq;
+            const deltaSign = delta >= 0 ? "+" : "-";
+            const maVal = ma20All[visibleStartIdx + hudIdx];
+            const ratio = maVal != null && maVal > 0 ? qv / maVal : null;
+            const ratioText =
+              ratio !== null
+                ? `${ratio.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}x MA20`
+                : "— MA20";
+            const isFlush = ratio !== null && ratio >= 2.0;
+
+            const prefixText = `Vol C: ${formatCompactUsd(bq)} (${buyPct}%) · V: ${formatCompactUsd(sq)} · Δ: ${deltaSign}${formatCompactUsd(Math.abs(delta))} · `;
+            ctx.save();
+            ctx.font = width < 600 ? "600 9.5px system-ui, sans-serif" : "600 10.5px system-ui, sans-serif";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            const hudY = layout.volumeTop + 9;
+            ctx.fillStyle = inkColor;
+            ctx.fillText(prefixText, 6, hudY);
+            const prefixW = typeof ctx.measureText === "function" ? ctx.measureText(prefixText).width : prefixText.length * 5.2;
+            ctx.fillStyle = isFlush ? (isLightTheme ? "#b45309" : "#facc15") : mutedColor;
+            ctx.fillText(ratioText, 6 + prefixW, hudY);
+            ctx.restore();
+          }
+        } finally {
+          ctx.restore();
+        }
+
+        // Eixo Y direito do subpainel (Máximo e 50%) + Badge de snap
+        const activeCandleForBadge = visible[activeIndex];
+        const showSnapBadge = hasActiveFocus && hasCandleQuoteFlow(activeCandleForBadge);
+        const snapBadgeY = showSnapBadge
+          ? clamp(volY(activeCandleForBadge.quoteVolume!), layout.volumeTop + 9, layout.volumeBottom - 9)
+          : null;
+
+        ctx.save();
+        ctx.font = "10.5px system-ui, sans-serif";
+        ctx.fillStyle = mutedColor;
+        ctx.textAlign = "start";
+        ctx.textBaseline = "middle";
+        const maxTickY = clamp(volPlotTop, layout.volumeTop + 8, layout.volumeBottom - 8);
+        const halfTickY = clamp(volY(maxQuoteVol * 0.5), layout.volumeTop + 8, layout.volumeBottom - 8);
+        if (snapBadgeY == null || Math.abs(snapBadgeY - maxTickY) >= 14) {
+          ctx.fillText(formatCompactUsd(maxQuoteVol), plot + 6, maxTickY, width - plot - 10);
+        }
+        if (Math.abs(halfTickY - maxTickY) >= 14 && (snapBadgeY == null || Math.abs(snapBadgeY - halfTickY) >= 14)) {
+          ctx.fillText(formatCompactUsd(maxQuoteVol * 0.5), plot + 6, halfTickY, width - plot - 10);
+        }
+        ctx.restore();
+
+        if (showSnapBadge && snapBadgeY != null) {
+          ctx.save();
+          const badgeW = width - plot - 1;
+          const badgeCenterX = plot + 1 + badgeW / 2;
+          const maxTextW = Math.max(12, badgeW - 6);
+          ctx.font = "600 10px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = isLightTheme ? "#1e293b" : "#334155";
+          ctx.fillRect(plot + 1, snapBadgeY - 8.5, badgeW, 17);
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillText(formatCompactUsd(activeCandleForBadge.quoteVolume!), badgeCenterX, snapBadgeY, maxTextW);
+          ctx.restore();
+        }
+      }
     }
 
     // Overlay externo (S/R do Termômetro 2.0 + preço atual)
@@ -1312,7 +1674,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     canvas.setAttribute?.("data-pointer-focus", "");
     if (!currentRange || !view.visible.length || e.button !== 0) return;
     const p = position(e);
-    if (p.y < 0 || p.y >= bottom) return;
+    if (p.y < 0 || p.y >= (plotBottom || bottom)) return;
     const blocked = isDrawingInteractionBlocked(e);
 
     if (drawMode && !blocked && isInPlot(p)) {
@@ -1414,10 +1776,10 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     canvas.setPointerCapture?.(e.pointerId);
     if (e.pointerType !== "touch") {
       canvas.focus?.({ preventScroll: true });
-      if (isInPlot(p)) hover = p;
+      if (isInChartPlot(p)) hover = p;
     }
     beginGesture();
-    if (points.size === 1 && e.pointerType === "touch" && isInPlot(p)) {
+    if (points.size === 1 && e.pointerType === "touch" && isInChartPlot(p)) {
       const pointerId = e.pointerId;
       const started = gesture;
       touchProbe = p;
@@ -1568,7 +1930,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       const tolerance = e.pointerType === "touch" ? 10 : 3;
       if (gesture.inspecting) {
         lastTap = null;
-      } else if (gesture.p && isInPlot(p) && Math.hypot(p.x - gesture.p.x, p.y - gesture.p.y) < tolerance) {
+      } else if (gesture.p && isInChartPlot(p) && Math.hypot(p.x - gesture.p.x, p.y - gesture.p.y) < tolerance) {
         const target = touchProbe || gesture.p;
         if (selected) {
           selected = null;
@@ -1714,6 +2076,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       if (destroyed) return;
       if (next.currency !== undefined) currency = next.currency;
       if (next.nonNegative !== undefined) nonNegative = next.nonNegative;
+      if (next.showVolumeSubpanel !== undefined) showVolumeSubpanel = next.showVolumeSubpanel;
       view.replace(sanitizeCandles(next.candles));
       if (reset) {
         clearInspect();
@@ -1742,6 +2105,13 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     },
     getScale() {
       return scale;
+    },
+    setShowVolumeSubpanel(enabled: boolean) {
+      if (destroyed) return;
+      const next = enabled === true;
+      if (showVolumeSubpanel === next) return;
+      showVolumeSubpanel = next;
+      draw();
     },
     setDrawings(nextList: ChartDrawing[]) {
       if (destroyed) return;

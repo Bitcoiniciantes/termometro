@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Viewport, mountChartEngine, formatChartPrice } from "../lib/chart-engine.ts";
+import {
+  Viewport,
+  mountChartEngine,
+  formatChartPrice,
+  hasValidQuoteVolumeFlow,
+  applyKlineQuoteVolume,
+  applyAggTradeQuoteVolume,
+  computeQuoteVolumeMa20,
+  formatCompactUsd,
+  computeChartPanelLayout,
+} from "../lib/chart-engine.ts";
 import { defaults, displayAsset, marketSymbols } from "../lib/config.ts";
 import {
   buildCanonicalMarkerKey,
@@ -609,6 +619,111 @@ test("mountChartEngine: update(..., true) reseta lastStatsKey e reemite onWindow
   assert.equal(statsCalls.length, 2);
   assert.equal(statsCalls[1].currency, "USDT");
   assert.ok(statsCalls[1].stats?.extremes);
+
+  engine.destroy();
+});
+
+test("Vol C/V: layout isola painel de preço, zera quando inativo e preserva proporções desktop/mobile", () => {
+  const inactive = computeChartPanelLayout(600, 1200, false);
+  assert.equal(inactive.volumeHeight, 0);
+  assert.equal(inactive.volumeGap, 0);
+  assert.equal(inactive.priceBottom, inactive.xAxisTop);
+
+  const desktop = computeChartPanelLayout(600, 1200, true);
+  assert.ok(desktop.volumeHeight >= 64);
+  assert.equal(desktop.volumeGap, 8);
+  assert.equal(desktop.priceBottom + desktop.volumeGap, desktop.volumeTop);
+  assert.equal(desktop.volumeBottom, desktop.xAxisTop);
+
+  const mobileLandscape = computeChartPanelLayout(280, 640, true);
+  assert.ok(mobileLandscape.volumeHeight >= 44);
+  assert.ok(mobileLandscape.priceHeight >= 80);
+  assert.equal(mobileLandscape.priceBottom + mobileLandscape.volumeGap, mobileLandscape.volumeTop);
+});
+
+test("Vol C/V: ingestão kline/aggTrade, preservação em atualização parcial e MA20 sem NaN", () => {
+  const base = makeCandlesMs(25);
+  assert.equal(hasValidQuoteVolumeFlow(base), false);
+
+  const klineUpdated = applyKlineQuoteVolume(base[0], "1000.5", "650.25");
+  assert.equal(klineUpdated.quoteVolume, 1000.5);
+  assert.equal(klineUpdated.buyQuoteVolume, 650.25);
+  assert.equal(klineUpdated.sellQuoteVolume, 350.25);
+
+  const clampedBuy = applyKlineQuoteVolume(base[0], "500", "900");
+  assert.equal(clampedBuy.buyQuoteVolume, 500);
+  assert.equal(clampedBuy.sellQuoteVolume, 0);
+
+  const invalidKline = applyKlineQuoteVolume(base[0], "0", "0");
+  assert.equal(invalidKline.quoteVolume, undefined);
+
+  let aggCandle = { ...base[0] };
+  aggCandle = applyAggTradeQuoteVolume(aggCandle, 100_000, 0.5, false); // buyer taker (+50k buy)
+  aggCandle = applyAggTradeQuoteVolume(aggCandle, 100_000, 0.2, true); // seller taker (+20k sell)
+  assert.equal(aggCandle.quoteVolume, 70_000);
+  assert.equal(aggCandle.buyQuoteVolume, 50_000);
+  assert.equal(aggCandle.sellQuoteVolume, 20_000);
+
+  // Viewport.append preserva quoteVolume/buy/sell em atualização parcial de preço
+  const vp = new Viewport("crypto", 800, [aggCandle]);
+  vp.append({ ...base[0], close: 100_500, high: 100_600 });
+  assert.equal(vp.candles[0].close, 100_500);
+  assert.equal(vp.candles[0].quoteVolume, 70_000);
+  assert.equal(vp.candles[0].buyQuoteVolume, 50_000);
+  assert.equal(vp.candles[0].sellQuoteVolume, 20_000);
+
+  // MA20: média acumulada a partir do 2º candle e SMA20 a partir do 20º, sem NaN
+  const withVol = base.map((c, idx) => ({
+    ...c,
+    quoteVolume: (idx + 1) * 1_000_000,
+    buyQuoteVolume: (idx + 1) * 600_000,
+    sellQuoteVolume: (idx + 1) * 400_000,
+  }));
+  assert.equal(hasValidQuoteVolumeFlow(withVol), true);
+  const ma20 = computeQuoteVolumeMa20(withVol);
+  assert.equal(ma20[0], null);
+  assert.equal(ma20[1], 1_500_000);
+  assert.equal(ma20[19], 10_500_000);
+  assert.equal(ma20[24], 15_500_000);
+  assert.ok(ma20.slice(1).every((v) => typeof v === "number" && Number.isFinite(v)));
+
+  assert.equal(formatCompactUsd(115_490_000_000), "$115,49B");
+  assert.equal(formatCompactUsd(70_110_000_000), "$70,11B");
+  assert.equal(formatCompactUsd(12_500_000), "$12,50M");
+});
+
+test("Vol C/V: overlay e coordenadas de preço permanecem isolados ao alternar subpainel", () => {
+  const { panel } = createFakeCanvasPanel();
+  const candles = makeCandlesMs(30).map((c, i) => ({
+    ...c,
+    quoteVolume: 50_000_000 + i * 1_000_000,
+    buyQuoteVolume: i % 2 === 0 ? 35_000_000 : 15_000_000,
+    sellQuoteVolume: i % 2 === 0 ? 15_000_000 + i * 1_000_000 : 35_000_000 + i * 1_000_000,
+  }));
+
+  const overlayBottoms = [];
+  const engine = mountChartEngine(panel, {
+    kind: "crypto",
+    candles,
+    currency: "USDT",
+    showVolumeSubpanel: false,
+    overlay(ctx) {
+      overlayBottoms.push(ctx.bottom);
+    },
+  });
+
+  // Inativo: bottom = 360 - 30 = 330
+  assert.equal(overlayBottoms.at(-1), 330);
+
+  // Ativo: bottom reduzido para acomodar o subpainel de volume
+  engine.setShowVolumeSubpanel(true);
+  const activeBottom = overlayBottoms.at(-1);
+  assert.ok(activeBottom < 330 && activeBottom > 200);
+
+  // Sem dados de taker quote volume: mesmo com showVolumeSubpanel = true, não reserva espaço
+  const noFlowCandles = makeCandlesMs(30);
+  engine.update({ candles: noFlowCandles, currency: "USD", showVolumeSubpanel: true }, true);
+  assert.equal(overlayBottoms.at(-1), 330);
 
   engine.destroy();
 });

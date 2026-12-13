@@ -86,6 +86,15 @@ function parseCandles(body: unknown): Candle[] {
     if (!values.every(Number.isFinite)) return [];
     const [time, open, high, low, close, volume] = values;
     const takerBuyVolume = Number(row[9]);
+    const rawQuote = Number.parseFloat(String(row[7]));
+    const rawBuyQuote = Number.parseFloat(String(row[10]));
+    const hasQuoteFlow =
+      Number.isFinite(rawQuote) &&
+      Number.isFinite(rawBuyQuote) &&
+      rawQuote > 0 &&
+      rawBuyQuote >= 0;
+    const buyQuoteVolume = hasQuoteFlow ? Math.min(rawQuote, rawBuyQuote) : undefined;
+    const sellQuoteVolume = hasQuoteFlow ? Math.max(0, rawQuote - buyQuoteVolume!) : undefined;
     return [{
       time,
       open,
@@ -94,6 +103,13 @@ function parseCandles(body: unknown): Candle[] {
       close,
       volume,
       ...(Number.isFinite(takerBuyVolume) ? { takerBuyVolume } : {}),
+      ...(hasQuoteFlow
+        ? {
+            quoteVolume: rawQuote,
+            buyQuoteVolume,
+            sellQuoteVolume,
+          }
+        : {}),
     }];
   });
 
