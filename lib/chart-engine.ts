@@ -260,22 +260,50 @@ export type ChartPanelLayout = {
 };
 
 export function hasCandleQuoteFlow(candle: ChartCandle | null | undefined): boolean {
-  return Boolean(
-    candle &&
-      typeof candle.quoteVolume === "number" &&
-      Number.isFinite(candle.quoteVolume) &&
-      candle.quoteVolume > 0 &&
-      typeof candle.buyQuoteVolume === "number" &&
-      Number.isFinite(candle.buyQuoteVolume) &&
-      candle.buyQuoteVolume >= 0 &&
-      typeof candle.sellQuoteVolume === "number" &&
-      Number.isFinite(candle.sellQuoteVolume) &&
-      candle.sellQuoteVolume >= 0,
-  );
+  if (!candle) return false;
+  const { quoteVolume, buyQuoteVolume, sellQuoteVolume } = candle;
+  if (
+    typeof quoteVolume !== "number" ||
+    !Number.isFinite(quoteVolume) ||
+    quoteVolume <= 0 ||
+    typeof buyQuoteVolume !== "number" ||
+    !Number.isFinite(buyQuoteVolume) ||
+    buyQuoteVolume < 0 ||
+    buyQuoteVolume > quoteVolume ||
+    typeof sellQuoteVolume !== "number" ||
+    !Number.isFinite(sellQuoteVolume) ||
+    sellQuoteVolume < 0
+  ) {
+    return false;
+  }
+  return Math.abs(buyQuoteVolume + sellQuoteVolume - quoteVolume) <= quoteVolume * 0.01 + 1e-6;
 }
 
 export function hasValidQuoteVolumeFlow(candles: ChartCandle[]): boolean {
-  return Array.isArray(candles) && candles.some((candle) => hasCandleQuoteFlow(candle));
+  if (!Array.isArray(candles) || candles.length === 0) return false;
+  let valid = 0;
+  for (const candle of candles) {
+    if (hasCandleQuoteFlow(candle)) valid += 1;
+  }
+  return valid / candles.length >= 0.9;
+}
+
+export type QuoteVolumeFlow = {
+  quoteVolume: number;
+  buyQuoteVolume: number;
+  sellQuoteVolume: number;
+};
+
+/** Normaliza quote/taker-buy-quote crus (REST campo 7/10 ou stream `kline` `q`/`Q`) num fluxo C/V consistente. */
+export function normalizeQuoteVolume(rawQuote: unknown, rawBuyQuote: unknown): QuoteVolumeFlow | null {
+  const quoteVolume = typeof rawQuote === "number" ? rawQuote : Number.parseFloat(String(rawQuote));
+  const parsedBuy = typeof rawBuyQuote === "number" ? rawBuyQuote : Number.parseFloat(String(rawBuyQuote));
+  if (!Number.isFinite(quoteVolume) || !Number.isFinite(parsedBuy) || quoteVolume <= 0 || parsedBuy < 0) {
+    return null;
+  }
+  const buyQuoteVolume = Math.min(quoteVolume, parsedBuy);
+  const sellQuoteVolume = Math.max(0, quoteVolume - buyQuoteVolume);
+  return { quoteVolume, buyQuoteVolume, sellQuoteVolume };
 }
 
 export function applyKlineQuoteVolume(
@@ -283,50 +311,66 @@ export function applyKlineQuoteVolume(
   rawQuote: unknown,
   rawBuyQuote: unknown,
 ): ChartCandle {
-  const quoteVolume = typeof rawQuote === "number" ? rawQuote : Number.parseFloat(String(rawQuote));
-  const parsedBuy = typeof rawBuyQuote === "number" ? rawBuyQuote : Number.parseFloat(String(rawBuyQuote));
-  if (!Number.isFinite(quoteVolume) || !Number.isFinite(parsedBuy) || quoteVolume <= 0 || parsedBuy < 0) {
-    return candle;
-  }
-  const buyQuoteVolume = Math.min(quoteVolume, parsedBuy);
-  const sellQuoteVolume = Math.max(0, quoteVolume - buyQuoteVolume);
-  return { ...candle, quoteVolume, buyQuoteVolume, sellQuoteVolume };
+  const flow = normalizeQuoteVolume(rawQuote, rawBuyQuote);
+  return flow ? { ...candle, ...flow } : candle;
 }
 
-export function applyAggTradeQuoteVolume(
-  candle: ChartCandle,
-  price: number,
-  qty: number,
-  isBuyerMaker: boolean,
-): ChartCandle {
-  const notional = price * qty;
-  if (!Number.isFinite(notional) || notional <= 0) return candle;
-  const prevQuote = Number.isFinite(candle.quoteVolume) ? candle.quoteVolume! : 0;
-  const prevBuy = Number.isFinite(candle.buyQuoteVolume) ? candle.buyQuoteVolume! : 0;
-  const prevSell = Number.isFinite(candle.sellQuoteVolume) ? candle.sellQuoteVolume! : 0;
-  const quoteVolume = prevQuote + notional;
-  const buyQuoteVolume = isBuyerMaker ? prevBuy : prevBuy + notional;
-  const sellQuoteVolume = isBuyerMaker ? prevSell + notional : prevSell;
-  return { ...candle, quoteVolume, buyQuoteVolume, sellQuoteVolume };
+export type ParsedKlineCandle = ChartCandle & { volume: number; takerBuyVolume?: number };
+
+/** Converte linhas cruas do kline REST da Binance (campos 7/9/10) em candles com fluxo C/V normalizado. */
+export function parseCandles(body: unknown): ParsedKlineCandle[] {
+  if (!Array.isArray(body)) throw new Error("Resposta de mercado inválida");
+
+  const candles = body.flatMap((row): ParsedKlineCandle[] => {
+    if (!Array.isArray(row) || row.length < 6) return [];
+    const values = row.slice(0, 6).map(Number);
+    if (!values.every(Number.isFinite)) return [];
+    const [time, open, high, low, close, volume] = values;
+    const takerBuyVolume = Number(row[9]);
+    const quoteFlow = normalizeQuoteVolume(row[7], row[10]);
+    return [{
+      time,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      ...(Number.isFinite(takerBuyVolume) ? { takerBuyVolume } : {}),
+      ...(quoteFlow ? quoteFlow : {}),
+    }];
+  });
+
+  if (candles.length < 55) throw new Error("Histórico de mercado insuficiente");
+  return candles;
 }
 
+/** Média dos 20 quotes válidos anteriores a `i` (exclui o próprio candle); `null` sem 20 válidos na janela. */
 export function computeQuoteVolumeMa20(candles: ChartCandle[]): Array<number | null> {
   const result: Array<number | null> = new Array(candles.length).fill(null);
-  if (candles.length < 2) return result;
-  for (let i = 1; i < candles.length; i += 1) {
-    const start = Math.max(0, i - 19);
+  for (let i = 20; i < candles.length; i += 1) {
     let sum = 0;
     let count = 0;
-    for (let j = start; j <= i; j += 1) {
+    for (let j = i - 20; j < i; j += 1) {
       const qv = candles[j]?.quoteVolume;
       if (typeof qv === "number" && Number.isFinite(qv) && qv >= 0) {
         sum += qv;
         count += 1;
       }
     }
-    result[i] = count > 0 ? sum / count : null;
+    result[i] = count === 20 ? sum / 20 : null;
   }
   return result;
+}
+
+/** Escala do subpainel: maior barra visível com ~8% de respiro — a MA20 nunca entra no cálculo. */
+export function computeVisibleVolumeScaleMax(candles: ChartCandle[]): number {
+  let maxQuoteVol = 0;
+  for (const candle of candles) {
+    if (hasCandleQuoteFlow(candle) && candle.quoteVolume! > maxQuoteVol) {
+      maxQuoteVol = candle.quoteVolume!;
+    }
+  }
+  return maxQuoteVol > 0 ? maxQuoteVol * 1.08 : 0;
 }
 
 const compactUsdFormatter = new Intl.NumberFormat("pt-BR", {
@@ -1235,19 +1279,10 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     if (volumeActive) {
       const visibleStartIdx = Math.max(0, Math.round(view.start));
       const ma20All = computeQuoteVolumeMa20(view.candles);
-      let maxQuoteVol = 0;
-      for (let i = 0; i < visible.length; i += 1) {
-        const c = visible[i];
-        if (hasCandleQuoteFlow(c)) {
-          if (c.quoteVolume! > maxQuoteVol) maxQuoteVol = c.quoteVolume!;
-        }
-        const maVal = ma20All[visibleStartIdx + i];
-        if (maVal != null && Number.isFinite(maVal) && maVal > maxQuoteVol) {
-          maxQuoteVol = maVal;
-        }
-      }
+      const maxQuoteVol = computeVisibleVolumeScaleMax(visible);
 
       if (maxQuoteVol > 0) {
+        const realMaxQuoteVol = maxQuoteVol / 1.08;
         const volTopPad = 16;
         const volPlotTop = layout.volumeTop + volTopPad;
         const volPlotBottom = layout.volumeBottom - 2;
@@ -1265,8 +1300,8 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
           ctx.rect(0, layout.volumeTop, plot, layout.volumeHeight);
           ctx.clip();
 
-          // Linha tracejada suave em 50% de maxQuoteVol
-          const halfY = volY(maxQuoteVol * 0.5);
+          // Linha tracejada suave em 50% da maior barra visível
+          const halfY = volY(realMaxQuoteVol * 0.5);
           ctx.save();
           ctx.setLineDash([3, 4]);
           ctx.globalAlpha = 0.35;
@@ -1302,7 +1337,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
               continue;
             }
             const mx = x(i);
-            const my = volY(maVal);
+            const my = clamp(volY(maVal), volPlotTop, volPlotBottom);
             if (!startedMa) {
               ctx.moveTo(mx, my);
               startedMa = true;
@@ -1365,23 +1400,43 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
             const deltaSign = delta >= 0 ? "+" : "-";
             const maVal = ma20All[visibleStartIdx + hudIdx];
             const ratio = maVal != null && maVal > 0 ? qv / maVal : null;
-            const ratioText =
+            const isPartialCandle = visibleStartIdx + hudIdx === view.candles.length - 1;
+            const ratioBase =
               ratio !== null
                 ? `${ratio.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}x MA20`
                 : "— MA20";
+            const ratioText = isPartialCandle ? `${ratioBase} (parcial)` : ratioBase;
             const isFlush = ratio !== null && ratio >= 2.0;
 
-            const prefixText = `Vol C: ${formatCompactUsd(bq)} (${buyPct}%) · V: ${formatCompactUsd(sq)} · Δ: ${deltaSign}${formatCompactUsd(Math.abs(delta))} · `;
+            const buyText = formatCompactUsd(bq);
+            const sellText = formatCompactUsd(sq);
+            const deltaText = `${deltaSign}${formatCompactUsd(Math.abs(delta))}`;
+            // Prefixo completo → compacto (sem "Vol"/Δ) até caber sem cortar o trecho `x MA20`.
+            const prefixCandidates = [
+              `Vol C: ${buyText} (${buyPct}%) · V: ${sellText} · Δ: ${deltaText} · `,
+              `C: ${buyText} (${buyPct}%) · V: ${sellText} · Δ: ${deltaText} · `,
+              `C: ${buyText} (${buyPct}%) · V: ${sellText} · `,
+            ];
             ctx.save();
             ctx.font = width < 600 ? "600 9.5px system-ui, sans-serif" : "600 10.5px system-ui, sans-serif";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
             const hudY = layout.volumeTop + 9;
+            const hudAvailW = Math.max(60, plot - 12);
+            const measureW = (text: string) =>
+              typeof ctx.measureText === "function" ? ctx.measureText(text).width : text.length * 5.2;
+            const ratioW = measureW(ratioText);
+            let prefixText = prefixCandidates[prefixCandidates.length - 1];
+            for (const candidate of prefixCandidates) {
+              prefixText = candidate;
+              if (measureW(candidate) + ratioW <= hudAvailW) break;
+            }
+            const prefixW = measureW(prefixText);
+            const ratioX = Math.min(6 + prefixW, Math.max(6, 6 + hudAvailW - ratioW));
             ctx.fillStyle = inkColor;
-            ctx.fillText(prefixText, 6, hudY);
-            const prefixW = typeof ctx.measureText === "function" ? ctx.measureText(prefixText).width : prefixText.length * 5.2;
+            ctx.fillText(prefixText, 6, hudY, Math.max(10, ratioX - 10));
             ctx.fillStyle = isFlush ? (isLightTheme ? "#b45309" : "#facc15") : mutedColor;
-            ctx.fillText(ratioText, 6 + prefixW, hudY);
+            ctx.fillText(ratioText, ratioX, hudY, Math.max(10, 6 + hudAvailW - ratioX));
             ctx.restore();
           }
         } finally {
@@ -1400,13 +1455,13 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
         ctx.fillStyle = mutedColor;
         ctx.textAlign = "start";
         ctx.textBaseline = "middle";
-        const maxTickY = clamp(volPlotTop, layout.volumeTop + 8, layout.volumeBottom - 8);
-        const halfTickY = clamp(volY(maxQuoteVol * 0.5), layout.volumeTop + 8, layout.volumeBottom - 8);
+        const maxTickY = clamp(volY(realMaxQuoteVol), layout.volumeTop + 8, layout.volumeBottom - 8);
+        const halfTickY = clamp(volY(realMaxQuoteVol * 0.5), layout.volumeTop + 8, layout.volumeBottom - 8);
         if (snapBadgeY == null || Math.abs(snapBadgeY - maxTickY) >= 14) {
-          ctx.fillText(formatCompactUsd(maxQuoteVol), plot + 6, maxTickY, width - plot - 10);
+          ctx.fillText(formatCompactUsd(realMaxQuoteVol), plot + 6, maxTickY, width - plot - 10);
         }
         if (Math.abs(halfTickY - maxTickY) >= 14 && (snapBadgeY == null || Math.abs(snapBadgeY - halfTickY) >= 14)) {
-          ctx.fillText(formatCompactUsd(maxQuoteVol * 0.5), plot + 6, halfTickY, width - plot - 10);
+          ctx.fillText(formatCompactUsd(realMaxQuoteVol * 0.5), plot + 6, halfTickY, width - plot - 10);
         }
         ctx.restore();
 

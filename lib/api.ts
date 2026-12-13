@@ -1,5 +1,6 @@
 import { displayAsset, intervals, rsiPeriods, staticAssets } from "./config";
 import { completedCandles, wilderRsi } from "./analysis";
+import { parseCandles } from "./chart-engine";
 import { mapSettledWithConcurrency } from "./concurrency";
 import { latestNuplReading } from "./nupl";
 import type { Candle, MarketData, MultiRsi, NuplReading, StaticSnapshot } from "./types";
@@ -77,45 +78,7 @@ async function fetchJson(
   throw lastError instanceof Error ? lastError : new Error("Fonte indisponível");
 }
 
-function parseCandles(body: unknown): Candle[] {
-  if (!Array.isArray(body)) throw new Error("Resposta de mercado inválida");
-
-  const candles = body.flatMap((row): Candle[] => {
-    if (!Array.isArray(row) || row.length < 6) return [];
-    const values = row.slice(0, 6).map(Number);
-    if (!values.every(Number.isFinite)) return [];
-    const [time, open, high, low, close, volume] = values;
-    const takerBuyVolume = Number(row[9]);
-    const rawQuote = Number.parseFloat(String(row[7]));
-    const rawBuyQuote = Number.parseFloat(String(row[10]));
-    const hasQuoteFlow =
-      Number.isFinite(rawQuote) &&
-      Number.isFinite(rawBuyQuote) &&
-      rawQuote > 0 &&
-      rawBuyQuote >= 0;
-    const buyQuoteVolume = hasQuoteFlow ? Math.min(rawQuote, rawBuyQuote) : undefined;
-    const sellQuoteVolume = hasQuoteFlow ? Math.max(0, rawQuote - buyQuoteVolume!) : undefined;
-    return [{
-      time,
-      open,
-      high,
-      low,
-      close,
-      volume,
-      ...(Number.isFinite(takerBuyVolume) ? { takerBuyVolume } : {}),
-      ...(hasQuoteFlow
-        ? {
-            quoteVolume: rawQuote,
-            buyQuoteVolume,
-            sellQuoteVolume,
-          }
-        : {}),
-    }];
-  });
-
-  if (candles.length < 55) throw new Error("Histórico de mercado insuficiente");
-  return candles;
-}
+export { parseCandles };
 
 function parseStaticSnapshot(body: unknown): StaticSnapshot {
   if (!body || typeof body !== "object") throw new Error("Snapshot de mercado inválido");

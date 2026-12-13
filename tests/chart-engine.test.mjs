@@ -4,10 +4,12 @@ import {
   Viewport,
   mountChartEngine,
   formatChartPrice,
+  hasCandleQuoteFlow,
   hasValidQuoteVolumeFlow,
   applyKlineQuoteVolume,
-  applyAggTradeQuoteVolume,
+  parseCandles,
   computeQuoteVolumeMa20,
+  computeVisibleVolumeScaleMax,
   formatCompactUsd,
   computeChartPanelLayout,
 } from "../lib/chart-engine.ts";
@@ -641,7 +643,7 @@ test("Vol C/V: layout isola painel de preço, zera quando inativo e preserva pro
   assert.equal(mobileLandscape.priceBottom + mobileLandscape.volumeGap, mobileLandscape.volumeTop);
 });
 
-test("Vol C/V: ingestão kline/aggTrade, preservação em atualização parcial e MA20 sem NaN", () => {
+test("Vol C/V: ingestão kline, preservação em atualização parcial e MA20 dos 20 anteriores sem NaN", () => {
   const base = makeCandlesMs(25);
   assert.equal(hasValidQuoteVolumeFlow(base), false);
 
@@ -657,22 +659,20 @@ test("Vol C/V: ingestão kline/aggTrade, preservação em atualização parcial 
   const invalidKline = applyKlineQuoteVolume(base[0], "0", "0");
   assert.equal(invalidKline.quoteVolume, undefined);
 
-  let aggCandle = { ...base[0] };
-  aggCandle = applyAggTradeQuoteVolume(aggCandle, 100_000, 0.5, false); // buyer taker (+50k buy)
-  aggCandle = applyAggTradeQuoteVolume(aggCandle, 100_000, 0.2, true); // seller taker (+20k sell)
-  assert.equal(aggCandle.quoteVolume, 70_000);
-  assert.equal(aggCandle.buyQuoteVolume, 50_000);
-  assert.equal(aggCandle.sellQuoteVolume, 20_000);
+  const flowCandle = applyKlineQuoteVolume(base[0], "70000", "50000");
+  assert.equal(flowCandle.quoteVolume, 70_000);
+  assert.equal(flowCandle.buyQuoteVolume, 50_000);
+  assert.equal(flowCandle.sellQuoteVolume, 20_000);
 
-  // Viewport.append preserva quoteVolume/buy/sell em atualização parcial de preço
-  const vp = new Viewport("crypto", 800, [aggCandle]);
+  // Viewport.append preserva quoteVolume/buy/sell em atualização parcial de preço (tick @ticker)
+  const vp = new Viewport("crypto", 800, [flowCandle]);
   vp.append({ ...base[0], close: 100_500, high: 100_600 });
   assert.equal(vp.candles[0].close, 100_500);
   assert.equal(vp.candles[0].quoteVolume, 70_000);
   assert.equal(vp.candles[0].buyQuoteVolume, 50_000);
   assert.equal(vp.candles[0].sellQuoteVolume, 20_000);
 
-  // MA20: média acumulada a partir do 2º candle e SMA20 a partir do 20º, sem NaN
+  // MA20: média dos 20 anteriores (exclui o próprio candle); null até haver 20 válidos
   const withVol = base.map((c, idx) => ({
     ...c,
     quoteVolume: (idx + 1) * 1_000_000,
@@ -682,14 +682,72 @@ test("Vol C/V: ingestão kline/aggTrade, preservação em atualização parcial 
   assert.equal(hasValidQuoteVolumeFlow(withVol), true);
   const ma20 = computeQuoteVolumeMa20(withVol);
   assert.equal(ma20[0], null);
-  assert.equal(ma20[1], 1_500_000);
-  assert.equal(ma20[19], 10_500_000);
-  assert.equal(ma20[24], 15_500_000);
-  assert.ok(ma20.slice(1).every((v) => typeof v === "number" && Number.isFinite(v)));
+  assert.equal(ma20[19], null);
+  assert.equal(ma20[20], 10_500_000); // média de idx 0..19, sem o atual (21M)
+  assert.equal(ma20[24], 14_500_000); // média de idx 4..23, sem o atual (25M)
+  assert.ok(ma20.slice(20).every((v) => typeof v === "number" && Number.isFinite(v)));
+
+  // Buraco na janela anterior → menos de 20 válidos → null
+  const withGap = withVol.map((c, idx) => (idx === 23 ? { ...c, quoteVolume: undefined, buyQuoteVolume: undefined, sellQuoteVolume: undefined } : c));
+  assert.equal(computeQuoteVolumeMa20(withGap)[24], null);
+  assert.equal(computeQuoteVolumeMa20(withGap)[20], 10_500_000);
 
   assert.equal(formatCompactUsd(115_490_000_000), "$115,49B");
   assert.equal(formatCompactUsd(70_110_000_000), "$70,11B");
   assert.equal(formatCompactUsd(12_500_000), "$12,50M");
+});
+
+test("Vol C/V: elegibilidade exige >=90% de cobertura e fluxo C/V consistente", () => {
+  const valid = { quoteVolume: 1000, buyQuoteVolume: 600, sellQuoteVolume: 400 };
+  assert.equal(hasCandleQuoteFlow({ ...valid }), true);
+  assert.equal(hasCandleQuoteFlow({ quoteVolume: 1000, buyQuoteVolume: 1100, sellQuoteVolume: 0 }), false);
+  assert.equal(hasCandleQuoteFlow({ quoteVolume: 1000, buyQuoteVolume: 600, sellQuoteVolume: 300 }), false);
+  assert.equal(hasCandleQuoteFlow({ quoteVolume: 1000, buyQuoteVolume: 600, sellQuoteVolume: 405 }), true); // dentro de 1%
+
+  const series = (missing) =>
+    Array.from({ length: 25 }, (_, idx) =>
+      idx < missing ? {} : { quoteVolume: 1000, buyQuoteVolume: 600, sellQuoteVolume: 400 },
+    );
+  assert.equal(hasValidQuoteVolumeFlow(series(0)), true);
+  assert.equal(hasValidQuoteVolumeFlow(series(2)), true); // 23/25 = 92%
+  assert.equal(hasValidQuoteVolumeFlow(series(3)), false); // 22/25 = 88%
+  assert.equal(hasValidQuoteVolumeFlow([]), false);
+});
+
+test("Vol C/V: parseCandles lê quote (campo 7) e taker-buy quote (campo 10) da Binance", () => {
+  const rows = Array.from({ length: 60 }, (_, idx) => [
+    BASE_TIME_MS + idx * HOUR_MS,
+    "100000",
+    "101000",
+    "99000",
+    "100500",
+    "12.5",
+    BASE_TIME_MS + idx * HOUR_MS + HOUR_MS - 1,
+    String((idx + 1) * 1000),
+    "42",
+    String((idx + 1) * 0.006),
+    String((idx + 1) * 600),
+    "0",
+  ]);
+  rows[1][10] = "999999"; // taker-buy acima do quote → clamp em buy=quote, sell=0
+  const candles = parseCandles(rows);
+  assert.equal(candles.length, 60);
+  assert.equal(candles[0].quoteVolume, 1000);
+  assert.equal(candles[0].buyQuoteVolume, 600);
+  assert.equal(candles[0].sellQuoteVolume, 400);
+  assert.equal(candles[0].takerBuyVolume, 0.006);
+  assert.equal(candles[1].buyQuoteVolume, 2000);
+  assert.equal(candles[1].sellQuoteVolume, 0);
+});
+
+test("Vol C/V: escala usa só a maior barra visível com 8% de respiro", () => {
+  const candles = [
+    { quoteVolume: 500, buyQuoteVolume: 300, sellQuoteVolume: 200 },
+    { quoteVolume: 1000, buyQuoteVolume: 600, sellQuoteVolume: 400 },
+    {},
+  ];
+  assert.equal(computeVisibleVolumeScaleMax(candles), 1080);
+  assert.equal(computeVisibleVolumeScaleMax([{}]), 0);
 });
 
 test("Vol C/V: overlay e coordenadas de preço permanecem isolados ao alternar subpainel", () => {

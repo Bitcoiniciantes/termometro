@@ -14,7 +14,7 @@ export type Candle = {
   low: number;
   close: number;
   volume: number;
-  /** Volume-base executado por compradores a mercado (campo 10 do kline Binance). */
+  /** Volume-base executado por compradores a mercado (campo 9 do kline Binance). */
   takerBuyVolume?: number;
   /** Volume financeiro total em USDT (campo 7 do kline Binance). */
   quoteVolume?: number;

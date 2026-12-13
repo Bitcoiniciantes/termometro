@@ -49,6 +49,7 @@ type Props = {
 type ChartTheme = "dark" | "light";
 
 const CHART_THEME_KEY = "termometro:chart-theme";
+const CHART_FS_VOLUME_KEY = "termometro:chart-fs-volume";
 const POLL_INTERVAL_MS = 30_000;
 
 function formatOhlcDate(time: number, period: string): string {
@@ -97,7 +98,14 @@ export default function PriceStructureChart({
   const [readout, setReadout] = useState<ChartReadout | null>(null);
   const [windowStats, setWindowStats] = useState<ChartWindowStats | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showFsVolume, setShowFsVolume] = useState(true);
+  const [showFsVolume, setShowFsVolume] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem(CHART_FS_VOLUME_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("ready");
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [searchMarket, setSearchMarket] = useState<ChartMarket>(market);
@@ -376,8 +384,12 @@ export default function PriceStructureChart({
   }, [candles, currency, markerAsset, period, volumeSubpanelActive]);
 
   useEffect(() => {
-    engineRef.current?.setShowVolumeSubpanel(volumeSubpanelActive);
-  }, [volumeSubpanelActive]);
+    try {
+      window.localStorage.setItem(CHART_FS_VOLUME_KEY, showFsVolume ? "1" : "0");
+    } catch {
+      // localStorage indisponível
+    }
+  }, [showFsVolume]);
 
   // Carga local + sync remoto V2 por ativo (sem timeframe) + polling discreto
   useEffect(() => {
