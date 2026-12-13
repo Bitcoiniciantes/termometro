@@ -583,3 +583,32 @@ test("guard defensivo: HTTP 200 inválido desliga sync na sessão sem apagar loc
     ctrl.destroy();
   }
 });
+
+test("mountChartEngine: update(..., true) reseta lastStatsKey e reemite onWindowStats mesmo com chave idêntica", () => {
+  const { panel } = createFakeCanvasPanel();
+  const candles = makeCandlesMs(30);
+  const statsCalls = [];
+
+  const engine = mountChartEngine(panel, {
+    kind: "crypto",
+    candles,
+    currency: "USDT",
+    onWindowStats(stats, currency) {
+      statsCalls.push({ stats, currency });
+    },
+  });
+
+  assert.equal(statsCalls.length, 1);
+
+  // Sem reset (reset = false) e mesma série: deduplica e não reemite
+  engine.update({ candles, currency: "USDT" }, false);
+  assert.equal(statsCalls.length, 1);
+
+  // Com reset (reset = true, ex: troca de ativo/período): limpa lastStatsKey e reemite
+  engine.update({ candles, currency: "USDT" }, true);
+  assert.equal(statsCalls.length, 2);
+  assert.equal(statsCalls[1].currency, "USDT");
+  assert.ok(statsCalls[1].stats?.extremes);
+
+  engine.destroy();
+});

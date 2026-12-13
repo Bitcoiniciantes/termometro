@@ -1067,7 +1067,7 @@ export default function PriceStructureChart({
         </div>
       </div>
 
-      <footer className="chartV2Footer">
+      <div className="chartV2Footer" role="region" aria-label="Controles do gráfico">
         {periods.length > 0 && onChangePeriod && (
           <div className="chartV2FooterPeriods" role="group" aria-label="Timeframe">
             {periods.map((p) => (
@@ -1084,7 +1084,7 @@ export default function PriceStructureChart({
           </div>
         )}
 
-        <div className="chartV2VisibleExtremes" aria-live="polite">
+        <div className="chartV2VisibleExtremes">
           {visibleExtremes ? (
             <>
               <span className="chartV2ExtremesLabel">{visibleExtremesLabel(visibleExtremes)}</span>
@@ -1126,7 +1126,7 @@ export default function PriceStructureChart({
             </button>
           </div>
         )}
-      </footer>
+      </div>
     </div>
   );
 }

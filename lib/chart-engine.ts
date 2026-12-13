@@ -1723,6 +1723,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
         points.clear();
         gesture = null;
         manual = null;
+        lastStatsKey = undefined;
         view.count = (canvas.clientWidth || 800) < 600 ? 40 : 80;
         view.now();
         setScaleInternal("auto", () => {});
