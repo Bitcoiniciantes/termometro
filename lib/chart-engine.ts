@@ -32,6 +32,19 @@ export type ChartWindowStats = {
   low: number;
   high: number;
   change: number | null;
+  extremes: VisibleExtremes | null;
+  step: number;
+};
+
+export type VisibleExtremesDirection = "up" | "down" | "flat";
+
+export type VisibleExtremes = {
+  maxHigh: number;
+  minLow: number;
+  maxIdx: number;
+  minIdx: number;
+  direction: VisibleExtremesDirection;
+  pct: number;
 };
 
 export type ChartAxisBadge = {
@@ -166,11 +179,67 @@ export function summarizeCandles(candles: ChartCandle[]): ChartWindowStats | nul
   }
   const open = candles[0].open;
   const close = candles[candles.length - 1].close;
+  // Mesmo padding de Viewport.range(): step derivado para formatar os
+  // extremos no mesmo padrão (preciso/2 casas) dos marcadores do canvas.
+  const padding = (high - low || Math.abs(high) * 0.01 || 1) * 0.08;
   return {
     low,
     high,
     change: open !== 0 ? ((close - open) / open) * 100 : null,
+    extremes: summarizeVisibleExtremes(candles),
+    step: (high - low + padding * 2) / 5,
   };
+}
+
+export function summarizeVisibleExtremes(candles: ChartCandle[]): VisibleExtremes | null {
+  if (!candles.length) return null;
+  let maxHigh = -Infinity;
+  let minLow = Infinity;
+  let maxIdx = 0;
+  let minIdx = 0;
+  for (let i = 0; i < candles.length; i += 1) {
+    const candle = candles[i];
+    // Estrito: em empate vale a primeira ocorrência.
+    if (candle.high > maxHigh) {
+      maxHigh = candle.high;
+      maxIdx = i;
+    }
+    if (candle.low < minLow) {
+      minLow = candle.low;
+      minIdx = i;
+    }
+  }
+  if (maxHigh === minLow) {
+    return { maxHigh, minLow, maxIdx, minIdx, direction: "flat", pct: 0 };
+  }
+  const upPct = minLow > 0 ? ((maxHigh - minLow) / minLow) * 100 : 0;
+  const downPct = maxHigh > 0 ? ((minLow - maxHigh) / maxHigh) * 100 : 0;
+  if (minIdx < maxIdx) {
+    return { maxHigh, minLow, maxIdx, minIdx, direction: "up", pct: upPct };
+  }
+  if (maxIdx < minIdx) {
+    return { maxHigh, minLow, maxIdx, minIdx, direction: "down", pct: downPct };
+  }
+  // Desempate em candle único (minIdx === maxIdx): direção do candle decide.
+  const candle = candles[maxIdx];
+  return candle.close >= candle.open
+    ? { maxHigh, minLow, maxIdx, minIdx, direction: "up", pct: upPct }
+    : { maxHigh, minLow, maxIdx, minIdx, direction: "down", pct: downPct };
+}
+
+const extremesPctFormatter = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatVisibleExtremesPct(summary: VisibleExtremes): string {
+  if (summary.direction === "flat") return "0,00%";
+  const formatted = extremesPctFormatter.format(Math.abs(summary.pct));
+  return `${summary.direction === "up" ? "+" : "-"}${formatted}%`;
+}
+
+export function visibleExtremesLabel(summary: VisibleExtremes): string {
+  return summary.direction === "up" ? "Fundo-Topo:" : "Topo-Fundo:";
 }
 
 export class Viewport {
@@ -417,7 +486,22 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
 
   function publishStats(stats: ChartWindowStats | null) {
     if (!options.onWindowStats) return;
-    const key = stats ? [currency, stats.low, stats.high, stats.change].join("|") : "";
+    // Chave inclui (direction, pct, maxHigh, minLow) dos extremos visíveis:
+    // deduplica re-renders durante pan/zoom; o throttle via rAF é o
+    // drawOnFrame() do motor, que chama draw() -> publishStats() por frame.
+    const extremes = stats?.extremes;
+    const key = stats
+      ? [
+          currency,
+          stats.low,
+          stats.high,
+          stats.change,
+          extremes?.direction ?? "",
+          extremes?.pct ?? "",
+          extremes?.maxHigh ?? "",
+          extremes?.minLow ?? "",
+        ].join("|")
+      : "";
     if (key === lastStatsKey) return;
     lastStatsKey = key;
     options.onWindowStats(stats, currency);

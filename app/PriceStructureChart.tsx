@@ -3,13 +3,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
   formatChartPrice,
+  formatVisibleExtremesPct,
   mountChartEngine,
+  visibleExtremesLabel,
   type ChartDrawMode,
   type ChartEngineInstance,
   type ChartOverlayContext,
   type ChartReadout,
   type ChartScaleMode,
+  type ChartWindowStats,
 } from "../lib/chart-engine";
+import { neighboringAsset } from "../lib/asset-navigation";
 import { displayAsset } from "../lib/config";
 import {
   createMarkersSyncController,
@@ -90,6 +94,7 @@ export default function PriceStructureChart({
   const [drawMode, setDrawMode] = useState<ChartDrawMode>(null);
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [readout, setReadout] = useState<ChartReadout | null>(null);
+  const [windowStats, setWindowStats] = useState<ChartWindowStats | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("ready");
   const [isTouchDevice, setIsTouchDevice] = useState(false);
@@ -153,6 +158,7 @@ export default function PriceStructureChart({
     setSearchFeedback("");
     setAssetPopoverOpen(false);
     setMoreMenuOpen(false);
+    setWindowStats(null);
   }, [ticker, period]);
 
   // Foca o input apenas quando o popover é aberto pela lupa
@@ -331,6 +337,7 @@ export default function PriceStructureChart({
       compact: true,
       nonNegative: true,
       overlay: drawOverlay,
+      onWindowStats: (stats) => setWindowStats(stats),
       onReadoutChange: setReadout,
       onScaleChange: setScale,
       onDrawModeChange: setDrawMode,
@@ -555,16 +562,22 @@ export default function PriceStructureChart({
     }
   };
 
+  const scrollChipIntoView = (assetValue: string) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        containerRef.current
+          ?.querySelector(`[data-chart-asset=${JSON.stringify(assetValue)}]`)
+          ?.scrollIntoView({ behavior: "smooth", inline: "center" });
+      });
+    });
+  };
+
   const stepAsset = (delta: number) => {
     if (!assets.length || !onSelectAsset) return;
-    const currentIdx = assets.indexOf(ticker || asset);
-    const nextIdx =
-      currentIdx < 0
-        ? delta > 0
-          ? 0
-          : assets.length - 1
-        : (currentIdx + delta + assets.length) % assets.length;
-    onSelectAsset(assets[nextIdx]);
+    const next = neighboringAsset(assets, ticker || asset, delta);
+    if (!next) return;
+    onSelectAsset(next);
+    scrollChipIntoView(next);
   };
 
   const handleFullscreenSearch = (event: React.FormEvent<HTMLFormElement>) => {
@@ -592,6 +605,8 @@ export default function PriceStructureChart({
   const fsStatusMessage = searchFeedback || errorMessage;
   const watermarkLabel = assetName ? `${asset} · ${assetName}` : asset;
   const hasCandles = candles.length >= 2;
+  const visibleExtremes = windowStats?.extremes ?? null;
+  const extremesStep = windowStats?.step ?? Infinity;
 
   return (
     <div
@@ -886,6 +901,7 @@ export default function PriceStructureChart({
                     <button
                       key={`pop-asset-${item}`}
                       type="button"
+                      data-chart-asset={item}
                       className={`chartV2Chip ${active ? "active" : ""}`}
                       aria-pressed={active}
                       onClick={() => {
@@ -968,6 +984,7 @@ export default function PriceStructureChart({
                     <button
                       key={`fs-asset-${item}`}
                       type="button"
+                      data-chart-asset={item}
                       className={`chartV2Chip ${active ? "active" : ""}`}
                       aria-pressed={active}
                       onClick={() => onSelectAsset(item)}
@@ -1049,6 +1066,67 @@ export default function PriceStructureChart({
           )}
         </div>
       </div>
+
+      <footer className="chartV2Footer">
+        {periods.length > 0 && onChangePeriod && (
+          <div className="chartV2FooterPeriods" role="group" aria-label="Timeframe">
+            {periods.map((p) => (
+              <button
+                key={`footer-period-${p}`}
+                type="button"
+                className={`chartV2Chip ${period === p ? "active" : ""}`}
+                aria-pressed={period === p}
+                onClick={() => onChangePeriod(p)}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="chartV2VisibleExtremes" aria-live="polite">
+          {visibleExtremes ? (
+            <>
+              <span className="chartV2ExtremesLabel">{visibleExtremesLabel(visibleExtremes)}</span>
+              <span className={`chartV2ExtremesPct ${visibleExtremes.direction}`}>
+                {formatVisibleExtremesPct(visibleExtremes)}
+              </span>
+              <span className="chartV2ExtremesValues">
+                · ↑ {formatChartPrice(visibleExtremes.maxHigh, currency, extremesStep)} ↓{" "}
+                {formatChartPrice(visibleExtremes.minLow, currency, extremesStep)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="chartV2ExtremesLabel">Topo-Fundo:</span>
+              <span className="chartV2ExtremesPct flat">0,00%</span>
+            </>
+          )}
+        </div>
+
+        {assets.length > 0 && onSelectAsset && (
+          <div className="chartV2FooterNav">
+            <button
+              type="button"
+              className="chartV2Btn chartV2FooterNavBtn"
+              onClick={() => stepAsset(-1)}
+              title="Ativo anterior"
+              aria-label="Ativo anterior"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="chartV2Btn chartV2FooterNavBtn"
+              onClick={() => stepAsset(1)}
+              title="Próximo ativo"
+              aria-label="Próximo ativo"
+            >
+              ›
+            </button>
+          </div>
+        )}
+      </footer>
     </div>
   );
 }
