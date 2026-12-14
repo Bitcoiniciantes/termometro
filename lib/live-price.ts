@@ -31,6 +31,14 @@ type LiveKlineCallbacks = {
   onStatus?: (status: LivePriceStatus) => void;
 };
 
+/**
+ * Silêncio máximo tolerado antes de forçar reconexão.
+ * `@ticker` envia todo segundo; `@kline` só emite quando há negociação — pares menos
+ * líquidos ficam dezenas de segundos sem evento e não devem entrar em loop de reconexão.
+ */
+export const PRICE_STREAM_HEARTBEAT_TIMEOUT_MS = 5_000;
+export const KLINE_STREAM_HEARTBEAT_TIMEOUT_MS = 25_000;
+
 function parseStreamPayload(payload: unknown): unknown {
   if (typeof payload !== "string") return payload;
   try {
@@ -120,6 +128,7 @@ function subscribeStream(
   url: string,
   handle: (data: unknown) => boolean,
   onStatus?: (status: LivePriceStatus) => void,
+  heartbeatTimeoutMs = PRICE_STREAM_HEARTBEAT_TIMEOUT_MS,
 ) {
   let socket: WebSocket | null = null;
   let reconnectTimer: number | null = null;
@@ -136,7 +145,7 @@ function subscribeStream(
       retries = 0;
       lastTickAt = Date.now();
       heartbeatTimer = window.setInterval(() => {
-        if (Date.now() - lastTickAt > 5_000) socket?.close();
+        if (Date.now() - lastTickAt > heartbeatTimeoutMs) socket?.close();
       }, 1_000);
     });
     socket.addEventListener("message", (event) => {
@@ -178,6 +187,7 @@ export function subscribeLivePrice(asset: string, callbacks: LivePriceCallbacks)
       return true;
     },
     callbacks.onStatus,
+    PRICE_STREAM_HEARTBEAT_TIMEOUT_MS,
   );
 }
 
@@ -191,5 +201,6 @@ export function subscribeLiveKline(asset: string, interval: string, callbacks: L
       return true;
     },
     callbacks.onStatus,
+    KLINE_STREAM_HEARTBEAT_TIMEOUT_MS,
   );
 }

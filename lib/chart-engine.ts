@@ -89,6 +89,7 @@ export type ChartEngineOptions = {
   compact?: boolean;
   nonNegative?: boolean;
   showVolumeSubpanel?: boolean;
+  volumeStreamPaused?: boolean;
   navigationEnabled?: () => boolean;
   overlay?: (context: ChartOverlayContext) => void;
   onWindowStats?: (stats: ChartWindowStats | null, currency: string) => void;
@@ -104,6 +105,7 @@ export type ChartUpdatePayload = {
   currency?: string;
   nonNegative?: boolean;
   showVolumeSubpanel?: boolean;
+  volumeStreamPaused?: boolean;
 };
 
 export type ChartEngineInstance = {
@@ -113,7 +115,6 @@ export type ChartEngineInstance = {
   goToNow: () => void;
   setScale: (value: ChartScaleMode) => void;
   getScale: () => ChartScaleMode;
-  setShowVolumeSubpanel: (enabled: boolean) => void;
   setDrawings: (nextList: ChartDrawing[]) => void;
   getDrawings: () => ChartDrawing[];
   setDrawMode: (modeName: ChartDrawMode) => void;
@@ -259,6 +260,34 @@ export type ChartPanelLayout = {
   xAxisTop: number;
 };
 
+/** Parâmetros únicos do subpainel de volume financeiro (C/V) da tela cheia. */
+export const VOLUME_PANEL_CONFIG = {
+  /** Cobertura mínima de candles com fluxo C/V consistente para ligar o painel. */
+  minCoverage: 0.9,
+  /** Janela da média móvel de volume financeiro (exclui o candle atual). */
+  maPeriod: 20,
+  /** Respiro da escala acima da maior barra visível. */
+  scaleHeadroom: 1.08,
+  /** Fração da altura útil reservada ao subpainel. */
+  heightRatio: 0.21,
+  /** Altura mínima em telas largas e em telas compactas. */
+  minHeightWide: 64,
+  minHeightCompact: 44,
+  /** Altura útil mínima para reservar o subpainel. */
+  minUsableHeight: 140,
+  /** Espaço entre painel de preço e subpainel. */
+  gap: 8,
+  /** Respiro superior interno do subpainel (HUD). */
+  topPadding: 16,
+  /** Altura reservada ao eixo X abaixo do plot. */
+  axisHeight: 30,
+  /** Altura mínima do painel de preço. */
+  minPriceHeight: 80,
+  minPriceBottom: 28,
+  /** Razão volume atual / MA20 a partir da qual o candle é destacado como flush. */
+  flushRatio: 2,
+} as const;
+
 export function hasCandleQuoteFlow(candle: ChartCandle | null | undefined): boolean {
   if (!candle) return false;
   const { quoteVolume, buyQuoteVolume, sellQuoteVolume } = candle;
@@ -285,7 +314,15 @@ export function hasValidQuoteVolumeFlow(candles: ChartCandle[]): boolean {
   for (const candle of candles) {
     if (hasCandleQuoteFlow(candle)) valid += 1;
   }
-  return valid / candles.length >= 0.9;
+  return valid / candles.length >= VOLUME_PANEL_CONFIG.minCoverage;
+}
+
+/**
+ * Elegibilidade única do subpainel: aplica `sanitizeCandles` antes da cobertura
+ * para que UI e motor cheguem exatamente à mesma decisão.
+ */
+export function hasEligibleVolumeFlow(candles: ChartCandle[]): boolean {
+  return hasValidQuoteVolumeFlow(sanitizeCandles(candles));
 }
 
 export type QuoteVolumeFlow = {
@@ -346,18 +383,18 @@ export function parseCandles(body: unknown): ParsedKlineCandle[] {
 
 /** Média dos 20 quotes válidos anteriores a `i` (exclui o próprio candle); `null` sem 20 válidos na janela. */
 export function computeQuoteVolumeMa20(candles: ChartCandle[]): Array<number | null> {
+  const period = VOLUME_PANEL_CONFIG.maPeriod;
   const result: Array<number | null> = new Array(candles.length).fill(null);
-  for (let i = 20; i < candles.length; i += 1) {
+  for (let i = period; i < candles.length; i += 1) {
     let sum = 0;
     let count = 0;
-    for (let j = i - 20; j < i; j += 1) {
-      const qv = candles[j]?.quoteVolume;
-      if (typeof qv === "number" && Number.isFinite(qv) && qv >= 0) {
-        sum += qv;
-        count += 1;
-      }
+    for (let j = i - period; j < i; j += 1) {
+      // Mesmo critério do desenho: candle sem fluxo C/V consistente não entra na média.
+      if (!hasCandleQuoteFlow(candles[j])) continue;
+      sum += candles[j].quoteVolume!;
+      count += 1;
     }
-    result[i] = count === 20 ? sum / 20 : null;
+    result[i] = count === period ? sum / period : null;
   }
   return result;
 }
@@ -370,7 +407,7 @@ export function computeVisibleVolumeScaleMax(candles: ChartCandle[]): number {
       maxQuoteVol = candle.quoteVolume!;
     }
   }
-  return maxQuoteVol > 0 ? maxQuoteVol * 1.08 : 0;
+  return maxQuoteVol > 0 ? maxQuoteVol * VOLUME_PANEL_CONFIG.scaleHeadroom : 0;
 }
 
 const compactUsdFormatter = new Intl.NumberFormat("pt-BR", {
@@ -394,8 +431,9 @@ export function computeChartPanelLayout(
   width: number,
   volumeActive: boolean,
 ): ChartPanelLayout {
-  const usableHeight = Math.max(28, height - 30);
-  if (!volumeActive || usableHeight < 140) {
+  const config = VOLUME_PANEL_CONFIG;
+  const usableHeight = Math.max(config.minPriceBottom, height - config.axisHeight);
+  if (!volumeActive || usableHeight < config.minUsableHeight) {
     return {
       priceTop: 0,
       priceBottom: usableHeight,
@@ -407,12 +445,12 @@ export function computeChartPanelLayout(
       xAxisTop: usableHeight,
     };
   }
-  const volumeGap = 8;
-  const rawVolHeight = Math.round(usableHeight * 0.21);
-  const minVolHeight = width >= 600 && usableHeight >= 320 ? 64 : 44;
-  const maxAllowedVol = Math.max(0, usableHeight - 80 - volumeGap);
+  const volumeGap = config.gap;
+  const rawVolHeight = Math.round(usableHeight * config.heightRatio);
+  const minVolHeight = width >= 600 && usableHeight >= 320 ? config.minHeightWide : config.minHeightCompact;
+  const maxAllowedVol = Math.max(0, usableHeight - config.minPriceHeight - volumeGap);
   const volumeHeight = clamp(Math.max(minVolHeight, rawVolHeight), 0, maxAllowedVol);
-  const priceBottom = Math.max(28, usableHeight - volumeHeight - volumeGap);
+  const priceBottom = Math.max(config.minPriceBottom, usableHeight - volumeHeight - volumeGap);
   return {
     priceTop: 0,
     priceBottom,
@@ -533,6 +571,7 @@ type PinchGesture = {
   inspectedTime?: number;
   direction?: null;
   axis?: boolean;
+  pricePane?: boolean;
   afterPinch?: boolean;
   p?: Point;
   start?: number;
@@ -544,6 +583,8 @@ type SingleGesture = {
   start: number;
   range: [number, number];
   axis: boolean;
+  /** Gestura iniciada na área de preço (acima do subpainel de volume). */
+  pricePane: boolean;
   direction: "axis" | "vertical" | "horizontal" | null;
   afterPinch: boolean;
   inspecting?: boolean;
@@ -626,6 +667,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
   let currency = options.currency;
   let nonNegative = options.nonNegative === true;
   let showVolumeSubpanel = options.showVolumeSubpanel === true;
+  let volumeStreamPaused = options.volumeStreamPaused === true;
   const compact = options.compact === true;
   const navigationEnabled = options.navigationEnabled ?? (() => true);
   const view = new Viewport(options.kind ?? "crypto", canvas.clientWidth || 800, sanitizeCandles(options.candles), options.limit);
@@ -952,7 +994,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     ctx.clearRect(0, 0, width, height);
 
     plot = Math.max(1, width - (options.axisWidth ?? (width < 600 ? 84 : 98)));
-    const volumeRequested = showVolumeSubpanel && hasValidQuoteVolumeFlow(view.candles);
+    const volumeRequested = showVolumeSubpanel && hasEligibleVolumeFlow(view.candles);
     const layout = computeChartPanelLayout(height, width, volumeRequested);
     const volumeActive = layout.volumeHeight > 0;
     bottom = layout.priceBottom;
@@ -1282,8 +1324,8 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       const maxQuoteVol = computeVisibleVolumeScaleMax(visible);
 
       if (maxQuoteVol > 0) {
-        const realMaxQuoteVol = maxQuoteVol / 1.08;
-        const volTopPad = 16;
+        const realMaxQuoteVol = maxQuoteVol / VOLUME_PANEL_CONFIG.scaleHeadroom;
+        const volTopPad = VOLUME_PANEL_CONFIG.topPadding;
         const volPlotTop = layout.volumeTop + volTopPad;
         const volPlotBottom = layout.volumeBottom - 2;
         const volPlotH = Math.max(8, volPlotBottom - volPlotTop);
@@ -1405,8 +1447,9 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
               ratio !== null
                 ? `${ratio.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}x MA20`
                 : "— MA20";
-            const ratioText = isPartialCandle ? `${ratioBase} (parcial)` : ratioBase;
-            const isFlush = ratio !== null && ratio >= 2.0;
+            // Estado discreto no HUD: candle em formação e stream @kline desconectado/stale.
+            const ratioText = `${ratioBase}${isPartialCandle ? " (parcial)" : ""}${volumeStreamPaused ? " (pausado)" : ""}`;
+            const isFlush = ratio !== null && ratio >= VOLUME_PANEL_CONFIG.flushRatio;
 
             const buyText = formatCompactUsd(bq);
             const sellText = formatCompactUsd(sq);
@@ -1695,11 +1738,15 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       };
     } else if (points.size === 1 && currentRange) {
       const p = points.values().next().value as Point;
+      // Escala de preço (eixo Y / arrasto vertical) só dentro do painel de preço:
+      // sobre as barras de volume ou sobre o eixo direito do volume nunca altera o range.
+      const pricePane = p.y < bottom;
       gesture = {
         p,
         start: view.start,
         range: [currentRange[0], currentRange[1]],
-        axis: p.x >= plot,
+        axis: p.x >= plot && pricePane,
+        pricePane,
         direction: null,
         afterPinch,
       };
@@ -1936,7 +1983,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
         if (touchProbe) touchProbe = withinPlot({ x: gesture.p.x, y: p.y });
         if (!gesture.direction) {
           if (gesture.axis && vertical && Math.abs(dy) >= threshold) gesture.direction = "axis";
-          else if (!gesture.axis && scale === "manual" && vertical && Math.abs(dy) >= threshold) gesture.direction = "vertical";
+          else if (!gesture.axis && gesture.pricePane && scale === "manual" && vertical && Math.abs(dy) >= threshold) gesture.direction = "vertical";
           else if (Math.abs(dx) >= threshold) gesture.direction = "horizontal";
           if (gesture.direction) clearInspect();
         }
@@ -2132,6 +2179,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       if (next.currency !== undefined) currency = next.currency;
       if (next.nonNegative !== undefined) nonNegative = next.nonNegative;
       if (next.showVolumeSubpanel !== undefined) showVolumeSubpanel = next.showVolumeSubpanel;
+      if (next.volumeStreamPaused !== undefined) volumeStreamPaused = next.volumeStreamPaused;
       view.replace(sanitizeCandles(next.candles));
       if (reset) {
         clearInspect();
@@ -2160,13 +2208,6 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     },
     getScale() {
       return scale;
-    },
-    setShowVolumeSubpanel(enabled: boolean) {
-      if (destroyed) return;
-      const next = enabled === true;
-      if (showVolumeSubpanel === next) return;
-      showVolumeSubpanel = next;
-      draw();
     },
     setDrawings(nextList: ChartDrawing[]) {
       if (destroyed) return;

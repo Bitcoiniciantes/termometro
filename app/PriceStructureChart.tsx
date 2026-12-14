@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   formatChartPrice,
   formatVisibleExtremesPct,
-  hasValidQuoteVolumeFlow,
+  hasEligibleVolumeFlow,
   mountChartEngine,
   visibleExtremesLabel,
   type ChartDrawMode,
@@ -44,6 +44,8 @@ type Props = {
   resistance: number;
   support: number;
   atr: number;
+  /** Stream @kline sem conexão: o HUD de volume marca estado discreto "(pausado)". */
+  volumeStreamPaused?: boolean;
 };
 
 type ChartTheme = "dark" | "light";
@@ -86,6 +88,7 @@ export default function PriceStructureChart({
   resistance,
   support,
   atr,
+  volumeStreamPaused = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ChartEngineInstance | null>(null);
@@ -123,7 +126,7 @@ export default function PriceStructureChart({
 
   const markerAsset = ticker || asset;
   const isEligibleCrypto =
-    market === "CRIPTO" && currency === "USDT" && hasValidQuoteVolumeFlow(candles);
+    market === "CRIPTO" && currency === "USDT" && hasEligibleVolumeFlow(candles);
   const volumeSubpanelActive = isFullscreen && isEligibleCrypto && showFsVolume;
 
   // Preserva integralmente a lógica de alertas e níveis S/R do Termômetro 2.0:
@@ -378,10 +381,10 @@ export default function PriceStructureChart({
     const contextChanged = !prev || prev.assetKey !== markerAsset || prev.period !== period;
     prevContextRef.current = { assetKey: markerAsset, period };
     engine.update(
-      { candles, currency, nonNegative: true, showVolumeSubpanel: volumeSubpanelActive },
+      { candles, currency, nonNegative: true, showVolumeSubpanel: volumeSubpanelActive, volumeStreamPaused },
       contextChanged,
     );
-  }, [candles, currency, markerAsset, period, volumeSubpanelActive]);
+  }, [candles, currency, markerAsset, period, volumeSubpanelActive, volumeStreamPaused]);
 
   useEffect(() => {
     try {
@@ -1063,8 +1066,9 @@ export default function PriceStructureChart({
           {isEligibleCrypto && (
             <button
               type="button"
-              className={`chartV2Chip chartV2VolToggle ${showFsVolume ? "active" : ""}`}
+              className={`chartV2Chip ${showFsVolume ? "active" : ""}`}
               aria-pressed={showFsVolume}
+              aria-label="Alternar volume financeiro de compras e vendas"
               onClick={() => setShowFsVolume((v) => !v)}
               title="Alternar subpainel de Volume Financeiro C/V (USDT) + MA 20"
             >

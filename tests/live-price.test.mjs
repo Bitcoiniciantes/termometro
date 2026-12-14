@@ -1,7 +1,85 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { liveKlineStreamUrl, livePriceStreamUrl, parseLiveKline, parseLiveTicker } from "../lib/live-price.ts";
+import {
+  KLINE_STREAM_HEARTBEAT_TIMEOUT_MS,
+  PRICE_STREAM_HEARTBEAT_TIMEOUT_MS,
+  liveKlineStreamUrl,
+  livePriceStreamUrl,
+  parseLiveKline,
+  parseLiveTicker,
+  subscribeLiveKline,
+  subscribeLivePrice,
+} from "../lib/live-price.ts";
 import { applyKlineQuoteVolume } from "../lib/chart-engine.ts";
+
+/** Ambiente mínimo de WebSocket + timers para exercitar heartbeat/reconexão sem navegador. */
+function installStreamEnv() {
+  const intervals = new Map();
+  const timeouts = new Map();
+  const sockets = [];
+  let timerId = 0;
+  let now = 1_000_000;
+
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      this.closed = false;
+      sockets.push(this);
+    }
+    addEventListener(name, fn) {
+      if (!this.listeners.has(name)) this.listeners.set(name, new Set());
+      this.listeners.get(name).add(fn);
+    }
+    emit(name, event) {
+      for (const fn of this.listeners.get(name) ?? []) fn(event);
+    }
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit("close", {});
+    }
+  }
+
+  const previousWindow = globalThis.window;
+  const previousWebSocket = globalThis.WebSocket;
+  const previousNow = Date.now;
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    setInterval(fn) {
+      timerId += 1;
+      intervals.set(timerId, fn);
+      return timerId;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+    setTimeout(fn) {
+      timerId += 1;
+      timeouts.set(timerId, fn);
+      return timerId;
+    },
+    clearTimeout(id) {
+      timeouts.delete(id);
+    },
+  };
+  Date.now = () => now;
+
+  return {
+    lastSocket: () => sockets.at(-1),
+    advance(ms) {
+      now += ms;
+    },
+    runIntervals() {
+      for (const fn of [...intervals.values()]) fn();
+    },
+    restore() {
+      globalThis.window = previousWindow;
+      globalThis.WebSocket = previousWebSocket;
+      Date.now = previousNow;
+    },
+  };
+}
 
 test("monta o stream público da Binance para a cripto selecionada", () => {
   assert.equal(
@@ -105,4 +183,48 @@ test("volume ao vivo via @kline compõe sem ser zerado pelo tick de preço @tick
   assert.equal(merged.quoteVolume, 1312500);
   assert.equal(merged.buyQuoteVolume, 800000);
   assert.equal(merged.sellQuoteVolume, 512500);
+});
+
+test("heartbeat do @kline tolera silêncio longo; @ticker reconecta em 5s", () => {
+  // `@kline` só emite com negociação: timeout curto derrubaria pares ilíquidos em loop.
+  assert.ok(KLINE_STREAM_HEARTBEAT_TIMEOUT_MS >= 25_000 && KLINE_STREAM_HEARTBEAT_TIMEOUT_MS <= 30_000);
+  assert.equal(PRICE_STREAM_HEARTBEAT_TIMEOUT_MS, 5_000);
+
+  const env = installStreamEnv();
+  try {
+    const klineStatuses = [];
+    const stopKline = subscribeLiveKline("BTC", "15m", {
+      onKline() {},
+      onStatus: (status) => klineStatuses.push(status),
+    });
+    const klineSocket = env.lastSocket();
+    assert.equal(klineSocket.url, "wss://data-stream.binance.vision/ws/btcusdt@kline_15m");
+    klineSocket.emit("open");
+
+    env.advance(6_000);
+    env.runIntervals();
+    assert.equal(klineSocket.closed, false, "6s de silêncio não devem derrubar o @kline");
+
+    env.advance(KLINE_STREAM_HEARTBEAT_TIMEOUT_MS);
+    env.runIntervals();
+    assert.equal(klineSocket.closed, true);
+    assert.equal(klineStatuses.at(-1), "reconnecting");
+    stopKline();
+
+    const priceStatuses = [];
+    const stopPrice = subscribeLivePrice("BTC", {
+      onPrice() {},
+      onStatus: (status) => priceStatuses.push(status),
+    });
+    const priceSocket = env.lastSocket();
+    priceSocket.emit("open");
+
+    env.advance(PRICE_STREAM_HEARTBEAT_TIMEOUT_MS + 1_000);
+    env.runIntervals();
+    assert.equal(priceSocket.closed, true);
+    assert.equal(priceStatuses.at(-1), "reconnecting");
+    stopPrice();
+  } finally {
+    env.restore();
+  }
 });

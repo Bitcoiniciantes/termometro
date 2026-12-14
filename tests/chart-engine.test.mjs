@@ -6,12 +6,14 @@ import {
   formatChartPrice,
   hasCandleQuoteFlow,
   hasValidQuoteVolumeFlow,
+  hasEligibleVolumeFlow,
   applyKlineQuoteVolume,
   parseCandles,
   computeQuoteVolumeMa20,
   computeVisibleVolumeScaleMax,
   formatCompactUsd,
   computeChartPanelLayout,
+  VOLUME_PANEL_CONFIG,
 } from "../lib/chart-engine.ts";
 import { defaults, displayAsset, marketSymbols } from "../lib/config.ts";
 import {
@@ -774,7 +776,7 @@ test("Vol C/V: overlay e coordenadas de preço permanecem isolados ao alternar s
   assert.equal(overlayBottoms.at(-1), 330);
 
   // Ativo: bottom reduzido para acomodar o subpainel de volume
-  engine.setShowVolumeSubpanel(true);
+  engine.update({ candles, currency: "USDT", showVolumeSubpanel: true }, false);
   const activeBottom = overlayBottoms.at(-1);
   assert.ok(activeBottom < 330 && activeBottom > 200);
 
@@ -782,6 +784,106 @@ test("Vol C/V: overlay e coordenadas de preço permanecem isolados ao alternar s
   const noFlowCandles = makeCandlesMs(30);
   engine.update({ candles: noFlowCandles, currency: "USD", showVolumeSubpanel: true }, true);
   assert.equal(overlayBottoms.at(-1), 330);
+
+  engine.destroy();
+});
+
+test("Vol C/V: MA20 ignora candle sem fluxo consistente (volume financeiro zero)", () => {
+  const period = VOLUME_PANEL_CONFIG.maPeriod;
+  const valid = makeCandlesMs(25).map((c, idx) => ({
+    ...c,
+    quoteVolume: (idx + 1) * 1_000_000,
+    buyQuoteVolume: (idx + 1) * 600_000,
+    sellQuoteVolume: (idx + 1) * 400_000,
+  }));
+  // Candle zerado na primeira posição: janela 0..19 o inclui; a janela 1..20 já não inclui.
+  const zeroAtFirst = valid.map((c, idx) =>
+    idx === 0 ? { ...c, quoteVolume: 0, buyQuoteVolume: 0, sellQuoteVolume: 0 } : c,
+  );
+  const ma = computeQuoteVolumeMa20(zeroAtFirst);
+  assert.equal(ma[period - 1], null);
+  assert.equal(ma[period], null); // janela 0..19 contém o zerado
+  assert.equal(ma[period + 1], 11_500_000); // janela 1..20 sem o zerado (média de 2..21 milhões)
+});
+
+test("Vol C/V: elegibilidade única sanitiza candles antes da cobertura (UI e motor iguais)", () => {
+  const valid = makeCandlesMs(25).map((c) => ({
+    ...c,
+    quoteVolume: 1000,
+    buyQuoteVolume: 600,
+    sellQuoteVolume: 400,
+  }));
+  // 25 válidos + 3 com OHLC inválido: 89,28% bruto reprova; após sanitizar, 100% aprova.
+  const broken = [0, 5, 10].map((idx) => ({
+    time: valid[idx].time,
+    open: Number.NaN,
+    high: Number.NaN,
+    low: Number.NaN,
+    close: Number.NaN,
+    volume: 1,
+  }));
+  const raw = [...valid, ...broken];
+
+  assert.equal(hasValidQuoteVolumeFlow(raw), false);
+  assert.equal(hasEligibleVolumeFlow(raw), true);
+
+  const { panel } = createFakeCanvasPanel();
+  const overlayBottoms = [];
+  const engine = mountChartEngine(panel, {
+    kind: "crypto",
+    candles: raw,
+    currency: "USDT",
+    showVolumeSubpanel: true,
+    overlay(ctx) {
+      overlayBottoms.push(ctx.bottom);
+    },
+  });
+  // Motor decide pela mesma regra: painel reservado mesmo com candles inválidos na entrada.
+  assert.ok(overlayBottoms.at(-1) < 330);
+  engine.destroy();
+});
+
+test("Vol C/V: arrasto vertical sobre barras/eixo do volume não altera escala manual de preço", () => {
+  const { panel, listeners } = createFakeCanvasPanel();
+  const candles = makeCandlesMs(30).map((c, i) => ({
+    ...c,
+    quoteVolume: 50_000_000 + i * 1_000_000,
+    buyQuoteVolume: 35_000_000,
+    sellQuoteVolume: 15_000_000 + i * 1_000_000,
+  }));
+  const ranges = [];
+  const engine = mountChartEngine(panel, {
+    kind: "crypto",
+    candles,
+    currency: "USDT",
+    showVolumeSubpanel: true,
+    overlay(ctx) {
+      ranges.push([ctx.low, ctx.high]);
+    },
+  });
+  const dispatch = (name, event) => {
+    for (const fn of listeners.get(name) ?? []) fn(event);
+  };
+  const drag = (fromY, toY, x = 300) => {
+    const base = { pointerId: 1, pointerType: "mouse", button: 0, clientX: x };
+    dispatch("pointerdown", { ...base, clientY: fromY });
+    dispatch("pointermove", { ...base, clientY: toY });
+    dispatch("pointerup", { ...base, clientY: toY });
+  };
+
+  // Canvas 800x360 com volume ativo: painel de preço termina em y=253; volume vai até 330.
+  engine.setScale("manual");
+  const [lowBefore, highBefore] = ranges.at(-1);
+
+  drag(300, 270); // sobre as barras
+  assert.deepEqual(ranges.at(-1), [lowBefore, highBefore]);
+
+  drag(300, 270, 760); // sobre o eixo direito do volume
+  assert.deepEqual(ranges.at(-1), [lowBefore, highBefore]);
+
+  drag(120, 100); // controle: mesma diagonal na área de preço muda o range
+  assert.notDeepEqual(ranges.at(-1), [lowBefore, highBefore]);
+  assert.equal(engine.getScale(), "manual");
 
   engine.destroy();
 });
