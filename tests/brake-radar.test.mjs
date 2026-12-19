@@ -857,14 +857,43 @@ test("regressão P0-1c: modo RÁPIDO com gatilho 5M 2/2 sem REACTION ou com veto
 });
 
 test("regressão P0-2 / P0-3: preço acima da máxima de 12h marca aboveDropOrigin e proíbe R:R negativo/zero", () => {
+  const fastArmed = () => calcFastTrigger({ lastClose: 100.2, ema9: 100, previousHigh: 100.5 });
+  assert.equal(fastArmed().count, 1);
+
   const above = readingOf(baseScenario({ lastClose: 102 }));
   assert.equal(above.aboveDropOrigin, true);
   assert.ok(above.retracementPct > 100);
-  const verdictConservative = resolveOperationalVerdict(above, "conservative");
-  const verdictFast = resolveOperationalVerdict(above, "fast", fastTriggered());
-  assert.notEqual(verdictConservative.status, "ENTRADA LIBERADA");
-  assert.notEqual(verdictFast.status, "ENTRADA LIBERADA");
-  assert.equal(verdictConservative.title, "QUEDA JÁ SUPERADA");
+
+  const cases = [
+    { name: "REACTION + aboveDropOrigin", reading: above },
+    { name: "REBOUND + aboveDropOrigin", reading: { ...above, state: "REBOUND" } },
+  ];
+  for (const item of cases) {
+    const verdictConservative = resolveOperationalVerdict(item.reading, "conservative");
+    assert.equal(verdictConservative.status, "ENTRADA BLOQUEADA", `${item.name} conservador`);
+    assert.equal(verdictConservative.title, "QUEDA JÁ SUPERADA", `${item.name} título`);
+    assert.equal(
+      verdictConservative.blockedReason,
+      "Sem setup de queda: preço já superou o topo da amplitude de 12h.",
+    );
+    assert.equal(verdictConservative.engineSummary, "Motor 15M/1H: QUEDA SUPERADA");
+
+    for (const [label, trigger] of [
+      ["0/2", fastIdle()],
+      ["1/2", fastArmed()],
+      ["2/2", fastTriggered()],
+    ]) {
+      const verdictFast = resolveOperationalVerdict(item.reading, "fast", trigger);
+      assert.equal(verdictFast.status, "ENTRADA BLOQUEADA", `${item.name} rápido ${label}`);
+      assert.equal(verdictFast.title, "QUEDA JÁ SUPERADA", `${item.name} rápido ${label} título`);
+      assert.equal(
+        verdictFast.blockedReason,
+        "Sem setup de queda: preço já superou o topo da amplitude de 12h.",
+      );
+      assert.equal(verdictFast.engineSummary, "Motor 15M/1H: QUEDA SUPERADA");
+    }
+  }
+
   assert.equal(calcFastRR(102, 99, 101), null, "alvo abaixo da entrada retorna null");
   assert.equal(calcFastRR(101, 99, 101), null, "alvo igual à entrada retorna null");
 });

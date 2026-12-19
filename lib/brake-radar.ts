@@ -1369,6 +1369,20 @@ export function resolveOperationalVerdict(
     && reading.structure1hApproved === false,
   );
 
+  if (reading.aboveDropOrigin) {
+    const originMsg = "Sem setup de queda: preço já superou o topo da amplitude de 12h.";
+    return {
+      status: "ENTRADA BLOQUEADA",
+      title: "QUEDA JÁ SUPERADA",
+      direction,
+      quality,
+      blockedReason: originMsg,
+      reason: originMsg,
+      engineSummary,
+      againstTrend: mode === "fast" ? againstTrend : false,
+    };
+  }
+
   // Estados críticos e veto 1H bloqueiam ambos os modos.
   if (reading.state === "UNAVAILABLE") {
     return {
@@ -1411,31 +1425,6 @@ export function resolveOperationalVerdict(
   }
 
   if (mode === "conservative") {
-    if (reading.aboveDropOrigin) {
-      const originMsg = "Sem setup de queda: preço já superou o topo da amplitude de 12h.";
-      if (reading.state === "REACTION") {
-        return {
-          status: "ENTRADA BLOQUEADA",
-          title: "QUEDA JÁ SUPERADA",
-          direction,
-          quality,
-          blockedReason: originMsg,
-          reason: originMsg,
-          engineSummary,
-          againstTrend: false,
-        };
-      }
-      return {
-        status: "AGUARDAR CONFIRMAÇÃO",
-        title: "QUEDA JÁ SUPERADA",
-        direction,
-        quality,
-        blockedReason: null,
-        reason: originMsg,
-        engineSummary,
-        againstTrend: false,
-      };
-    }
     if (reading.state === "REACTION") {
       return {
         status: "ENTRADA LIBERADA",
@@ -1461,32 +1450,6 @@ export function resolveOperationalVerdict(
   }
 
   // Modo RÁPIDO
-  if (reading.aboveDropOrigin) {
-    const originMsg = "Sem setup de queda: preço já superou o topo da amplitude de 12h.";
-    if (reading.state === "REACTION" || fastTriggered) {
-      return {
-        status: "ENTRADA BLOQUEADA",
-        title: "QUEDA JÁ SUPERADA",
-        direction,
-        quality,
-        blockedReason: originMsg,
-        reason: originMsg,
-        engineSummary,
-        againstTrend,
-      };
-    }
-    return {
-      status: "AGUARDAR CONFIRMAÇÃO",
-      title: "QUEDA JÁ SUPERADA",
-      direction,
-      quality,
-      blockedReason: null,
-      reason: originMsg,
-      engineSummary,
-      againstTrend: false,
-    };
-  }
-
   if (reading.state === "REACTION") {
     if (fastTriggered) {
       return {
