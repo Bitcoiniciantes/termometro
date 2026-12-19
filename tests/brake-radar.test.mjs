@@ -4,11 +4,16 @@ import test from "node:test";
 import {
   analyzeBrakeRadar,
   assessH1Structure,
+  brakeRadarOptionsForMode,
+  calcFastRR,
+  calcFastTrigger,
   closedBrakeKlines,
   computeBrakePct,
   emaLast,
   formatPreservedMinutes,
   parseBrakeKlines,
+  resolveOperationalVerdict,
+  resolveSetupMapState,
 } from "../lib/brake-radar.ts";
 
 const H1 = 60 * 60_000;
@@ -723,6 +728,14 @@ test("integração: radar de reversão preserva Caça-Fundos abaixo do NEXUS na 
   assert.match(component, /brBarAreaEmpty/);
   assert.match(component, /brPreserveTrack/);
   assert.match(component, /externalSnapshot/);
+  assert.match(component, /resolveOperationalVerdict/);
+  assert.match(component, /resolveSetupMapState/);
+  assert.match(component, /calcFastTrigger/);
+  assert.match(component, /calcFastStop/);
+  assert.match(component, /calcFastRR/);
+  assert.doesNotMatch(component, /conservativeConfirmed/);
+  assert.match(wrapper, /COMPARAR/);
+  assert.match(wrapper, /5M \+ 15M \+ 1H/);
 
   const css = await readFile(new URL("../app/brake-radar.css", import.meta.url), "utf8");
   assert.match(css, /tone-cyan/);
@@ -733,4 +746,216 @@ test("integração: radar de reversão preserva Caça-Fundos abaixo do NEXUS na 
   assert.match(css, /#10291f/);
   assert.match(css, /brBarAreaEmpty/);
   assert.match(css, /brLiveQuoteValues/);
+});
+
+// ── Regressões P0 / P1 / P2 — Fonte única de verdade e veredito ────────────
+
+function fastTriggered() {
+  return calcFastTrigger({ lastClose: 101, ema9: 100, previousHigh: 100.5 });
+}
+
+function fastIdle() {
+  return calcFastTrigger({ lastClose: 99, ema9: 100, previousHigh: 100.5 });
+}
+
+function makeLateralNoDrop() {
+  const closes = Array(24).fill(100);
+  return {
+    h1: hourly(closes, Array(24).fill(100.5), Array(24).fill(99.5)),
+    m15: fifteenMinute({ lastClose: 100 }),
+  };
+}
+
+function makeAccelerating() {
+  const scenario = baseScenario({ lastClose: 94 });
+  scenario.h1 = hourly(
+    [...Array(12).fill(100), 100, 98, 96, 94, 94, 100, 99, 98, 99, 98, 96, 95.04],
+    [...Array(12).fill(100.5), 101, 99.8, 98, 96.2, 94.5, 100.4, 99.5, 98.5, 99.5, 98.5, 96.5, 95.5],
+    [...Array(12).fill(99.5), 99, 97, 95, 93, 93.5, 94.6, 98.8, 97.8, 98.8, 97.8, 95.8, 94.9],
+  );
+  return scenario;
+}
+
+test("mapeamento veredito ↔ estados do motor nos modos CONSERVADOR e RÁPIDO", () => {
+  const unavailable = analyzeBrakeRadar({ h1: [], m15: [], fetchedAt: null, now: NOW });
+  const noDrop = readingOf(makeLateralNoDrop());
+  const accelerating = readingOf(makeAccelerating());
+  const unstable = readingOf(baseScenario({ lastClose: 92.8, newLowIndex: 46, newLow: 92.5 }));
+  const slowing = readingOf(baseScenario({ lastClose: 94 }));
+  const rebound = readingOf(observedScenario());
+  const reaction = readingOf(baseScenario());
+
+  assert.equal(resolveOperationalVerdict(unavailable, "conservative").status, "ENTRADA BLOQUEADA");
+  assert.equal(resolveOperationalVerdict(unavailable, "fast", fastTriggered()).status, "ENTRADA BLOQUEADA");
+
+  assert.equal(resolveOperationalVerdict(noDrop, "conservative").status, "AGUARDAR CONFIRMAÇÃO");
+  assert.equal(resolveOperationalVerdict(noDrop, "fast", fastIdle()).status, "AGUARDAR CONFIRMAÇÃO");
+  assert.equal(resolveOperationalVerdict(noDrop, "fast", fastTriggered()).status, "GATILHO 5M DISPARADO");
+
+  assert.equal(resolveOperationalVerdict(accelerating, "conservative").status, "ENTRADA BLOQUEADA");
+  assert.equal(resolveOperationalVerdict(accelerating, "fast", fastTriggered()).status, "ENTRADA BLOQUEADA");
+
+  assert.equal(resolveOperationalVerdict(unstable, "conservative").status, "ENTRADA BLOQUEADA");
+  assert.equal(resolveOperationalVerdict(unstable, "fast", fastTriggered()).status, "ENTRADA BLOQUEADA");
+
+  assert.equal(resolveOperationalVerdict(slowing, "conservative").status, "AGUARDAR CONFIRMAÇÃO");
+  assert.equal(resolveOperationalVerdict(slowing, "fast", fastIdle()).status, "AGUARDAR CONFIRMAÇÃO");
+
+  assert.equal(resolveOperationalVerdict(rebound, "conservative").status, "AGUARDAR CONFIRMAÇÃO");
+  assert.equal(resolveOperationalVerdict(rebound, "fast", fastTriggered()).status, "GATILHO 5M DISPARADO");
+
+  assert.equal(resolveOperationalVerdict(reaction, "conservative").status, "ENTRADA LIBERADA");
+  assert.equal(resolveOperationalVerdict(reaction, "fast", fastIdle()).status, "AGUARDAR CONFIRMAÇÃO");
+  assert.equal(resolveOperationalVerdict(reaction, "fast", fastTriggered()).status, "ENTRADA LIBERADA");
+
+  // 5 critérios oficiais sempre expostos no reading.
+  assert.equal(reaction.criteria.length, 5);
+  assert.equal(reaction.criteria.filter((c) => c.met).length, 5);
+});
+
+test("regressão P0-1a: REACTION com recentReturnPct < 0 libera no modo conservador", () => {
+  const reading = readingOf(baseScenario());
+  assert.equal(reading.state, "REACTION");
+  assert.ok(reading.recentReturnPct < 0);
+  const verdict = resolveOperationalVerdict(reading, "conservative");
+  assert.equal(verdict.status, "ENTRADA LIBERADA");
+  assert.equal(verdict.title, "REAÇÃO CONFIRMADA");
+  assert.equal(verdict.blockedReason, null);
+});
+
+test("regressão P0-1b: NO_DROP nunca libera entrada em nenhum modo", () => {
+  const reading = readingOf(makeLateralNoDrop());
+  assert.equal(reading.state, "NO_DROP");
+  assert.notEqual(resolveOperationalVerdict(reading, "conservative").status, "ENTRADA LIBERADA");
+  assert.notEqual(resolveOperationalVerdict(reading, "fast", fastIdle()).status, "ENTRADA LIBERADA");
+  assert.notEqual(resolveOperationalVerdict(reading, "fast", fastTriggered()).status, "ENTRADA LIBERADA");
+});
+
+test("regressão P0-1c: modo RÁPIDO com gatilho 5M 2/2 sem REACTION ou com veto 1H não libera nem confirma reação", () => {
+  const rebound = readingOf(observedScenario());
+  const reboundVerdict = resolveOperationalVerdict(rebound, "fast", fastTriggered());
+  assert.equal(reboundVerdict.status, "GATILHO 5M DISPARADO");
+  assert.notEqual(reboundVerdict.title, "REAÇÃO CONFIRMADA");
+  assert.match(reboundVerdict.engineSummary, /REBOUND/);
+
+  const noDrop = readingOf(makeLateralNoDrop());
+  const noDropVerdict = resolveOperationalVerdict(noDrop, "fast", fastTriggered());
+  assert.equal(noDropVerdict.status, "GATILHO 5M DISPARADO");
+  assert.notEqual(noDropVerdict.title, "REAÇÃO CONFIRMADA");
+  assert.match(noDropVerdict.engineSummary, /NO_DROP/);
+
+  const vetoed = readingOf(blockedByH1Scenario());
+  assert.equal(vetoed.structure1hVetoed, true);
+  const vetoedVerdict = resolveOperationalVerdict(vetoed, "fast", fastTriggered());
+  assert.equal(vetoedVerdict.status, "ENTRADA BLOQUEADA");
+  assert.notEqual(vetoedVerdict.title, "REAÇÃO CONFIRMADA");
+  assert.match(vetoedVerdict.blockedReason ?? "", /Veto 1H/);
+
+  // Opções do modo rápido alinham limiar de freio mínimo em 10%.
+  assert.deepEqual(brakeRadarOptionsForMode("fast"), { brakeMinPct: 10, preservedReferenceMin: 15 });
+  assert.equal(brakeRadarOptionsForMode("conservative"), undefined);
+});
+
+test("regressão P0-2 / P0-3: preço acima da máxima de 12h marca aboveDropOrigin e proíbe R:R negativo/zero", () => {
+  const above = readingOf(baseScenario({ lastClose: 102 }));
+  assert.equal(above.aboveDropOrigin, true);
+  assert.ok(above.retracementPct > 100);
+  const verdictConservative = resolveOperationalVerdict(above, "conservative");
+  const verdictFast = resolveOperationalVerdict(above, "fast", fastTriggered());
+  assert.notEqual(verdictConservative.status, "ENTRADA LIBERADA");
+  assert.notEqual(verdictFast.status, "ENTRADA LIBERADA");
+  assert.equal(verdictConservative.title, "QUEDA JÁ SUPERADA");
+  assert.equal(calcFastRR(102, 99, 101), null, "alvo abaixo da entrada retorna null");
+  assert.equal(calcFastRR(101, 99, 101), null, "alvo igual à entrada retorna null");
+});
+
+test("regressão P1-1 / P1-2: !brakeApplicable com fundo preservado não é SEM ESTABILIZAÇÃO", () => {
+  const reading = readingOf(observedScenario());
+  assert.equal(reading.brakeApplicable, false);
+  assert.ok(reading.preservedMinutes >= 60);
+  const verdict = resolveOperationalVerdict(reading, "conservative");
+  assert.notEqual(verdict.quality, "SEM ESTABILIZAÇÃO");
+  assert.equal(verdict.quality, "RECUPERAÇÃO EM OBSERVAÇÃO");
+});
+
+test("regressão P1-4 / P1-5: direção em NO_DROP e piso de 0,4% em recuperação", () => {
+  const noDrop = readingOf(makeLateralNoDrop());
+  const noDropVerdict = resolveOperationalVerdict(noDrop, "conservative");
+  assert.equal(noDropVerdict.direction, "LATERAL / SEM TENDÊNCIA");
+  assert.notEqual(noDropVerdict.direction, "QUEDA EM ANDAMENTO");
+
+  const mildRecovery = {
+    ...readingOf(observedScenario()),
+    recovery: true,
+    recentReturnPct: 0.1,
+    aboveDropOrigin: false,
+  };
+  const mildVerdict = resolveOperationalVerdict(mildRecovery, "conservative");
+  assert.notEqual(mildVerdict.direction, "RECUPERAÇÃO GANHANDO FORÇA");
+  assert.equal(mildVerdict.direction, "ESTABILIZAÇÃO / LEVE ALTA");
+});
+
+test("regressão P2-1: assessH1Structure tolera virada de hora (até +90s)", () => {
+  const series = hourly(Array(30).fill(100));
+  const lastClose = series.at(-1).closeTime;
+  const at60s = assessH1Structure(series, lastClose + H1 + 60_000);
+  assert.equal(at60s.available, true);
+  assert.equal(at60s.approved, true);
+
+  const at120s = assessH1Structure(series, lastClose + H1 + 120_000);
+  assert.equal(at120s.available, false);
+});
+
+test("regressão P2-2: bloco anterior -0,45% com recente -0,10% torna brakeApplicable false", () => {
+  const scenario = baseScenario({ lastClose: 95.04 });
+  const closes = Array(24).fill(100);
+  // t-6 = 100, t-3 = 99.55 (-0.45%), t = 99.45045 (~ -0.10%)
+  closes[17] = 100;
+  closes[20] = 99.55;
+  closes[23] = 99.55 * 0.999;
+  closes[15] = 94;
+  scenario.h1 = hourly(closes, Array(24).fill(100.5), Array(24).fill(93.5));
+  const reading = readingOf(scenario);
+  assert.ok(reading.previousReturnPct > -0.5 && reading.previousReturnPct < 0);
+  assert.ok(reading.recentReturnPct < 0);
+  assert.equal(reading.brakeApplicable, false);
+  assert.equal(reading.brakePct, null);
+});
+
+test("regressão auditoria: preço ao vivo acima do topo com 15M fechado abaixo suprime alvos e R:R", () => {
+  const reading = readingOf(baseScenario({ lastClose: 95.04 }));
+  assert.equal(reading.aboveDropOrigin, false);
+  assert.ok(reading.lastClose15m <= reading.maximum12h);
+  const stop = reading.minimum12h * 0.998;
+  const target50 = reading.minimum12h + (reading.maximum12h - reading.minimum12h) * 0.5;
+  const target100 = reading.maximum12h;
+
+  // Preço ao vivo acima da máxima de 12h
+  const aboveLive = target100 + 1;
+  const mapAboveConservative = resolveSetupMapState(reading, "conservative", aboveLive);
+  const mapAboveFast = resolveSetupMapState(reading, "fast", aboveLive);
+  assert.equal(mapAboveConservative.suppressed, true);
+  assert.equal(mapAboveConservative.reason, "LIVE_ABOVE_ORIGIN");
+  assert.match(mapAboveConservative.message ?? "", /preço ao vivo.*topo da amplitude de 12h/i);
+  assert.equal(mapAboveFast.suppressed, true);
+  assert.equal(mapAboveFast.reason, "LIVE_ABOVE_ORIGIN");
+  assert.equal(calcFastRR(aboveLive, stop, target100), null);
+
+  // Preço ao vivo exatamente na máxima de 12h
+  const mapEqual = resolveSetupMapState(reading, "conservative", target100);
+  assert.equal(mapEqual.suppressed, true);
+  assert.equal(mapEqual.reason, "LIVE_ABOVE_ORIGIN");
+  assert.equal(calcFastRR(target100, stop, target100), null);
+
+  // target50 <= livePrice < target100
+  const between = target50 + (target100 - target50) * 0.25;
+  const mapFastBetween = resolveSetupMapState(reading, "fast", between);
+  assert.equal(mapFastBetween.suppressed, true);
+  assert.equal(mapFastBetween.reason, "FAST_TARGET_SURPASSED");
+
+  const mapConsBetween = resolveSetupMapState(reading, "conservative", between);
+  assert.equal(mapConsBetween.suppressed, false);
+  assert.equal(mapConsBetween.reason, "NONE");
+  assert.equal(mapConsBetween.target50Reached, true);
+  assert.ok((calcFastRR(between, stop, target100) ?? 0) > 0);
 });

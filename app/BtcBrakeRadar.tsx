@@ -11,12 +11,23 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   analyzeBrakeRadar,
+  brakeRadarOptionsForMode,
+  calcFastRR,
+  calcFastStop,
+  calcFastTrigger,
   emaLast,
   fetchBrakeDailyReference,
   fetchBrakeKlines,
   formatPreservedMinutes,
   readBrakeDailyReferenceStorage,
+  resolveOperationalVerdict,
+  resolveSetupMapState,
   writeBrakeDailyReferenceStorage,
+  BRAKE_FAST_MIN_BRAKE_PCT,
+  BRAKE_FAST_PRESERVED_REFERENCE_MIN,
+  BRAKE_FAST_STOP_LOOKBACK_5M,
+  BRAKE_FAST_STOP_MAX_PCT,
+  BRAKE_MIN_BRAKE_PCT,
   BRAKE_PRESERVED_REFERENCE_MIN,
   type BrakeDailyReference,
   type BrakeKlinesSnapshot,
@@ -105,6 +116,12 @@ function clampPct(value: number | null): number {
   return Math.max(0, Math.min(100, value));
 }
 
+function fmtRecoveryPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  if (value > 100) return ">100% (acima do topo da queda)";
+  return fmtPct(value);
+}
+
 type BarView = {
   label: string;
   value: number;
@@ -122,7 +139,7 @@ function barView(reading: BrakeRadarReading, brakeMinPct: number): BarView {
     return {
       label: "RECUPERAÇÃO DA AMPLITUDE (%)",
       value: clampPct(reading.retracementPct),
-      display: fmtPct(reading.retracementPct),
+      display: fmtRecoveryPct(reading.retracementPct),
       mark: 20,
       markTitle: "Referência de 20% da amplitude",
       track: true,
@@ -304,8 +321,8 @@ export function BtcBrakeRadar({
     };
   }, [asset.symbol]);
 
-  // A: config do modo Rápido (agressivo, somente quando ativo)
-  const RAPIDO = { fundoPreservadoMin: 15, freioMinPct: 10, stopMaxPct: 0.8, stopLookback5m: 12, alvoPrincipal: "alvo50" as const, usarPrecoAoVivoEma9: true, bloquearComContexto1hContrario: false };
+  const brakeMinPct = modeFinal === "fast" ? BRAKE_FAST_MIN_BRAKE_PCT : BRAKE_MIN_BRAKE_PCT;
+  const preservedRefMin = modeFinal === "fast" ? BRAKE_FAST_PRESERVED_REFERENCE_MIN : BRAKE_PRESERVED_REFERENCE_MIN;
   const reading = useMemo(
     () => analyzeBrakeRadar(
       {
@@ -314,7 +331,7 @@ export function BtcBrakeRadar({
         fetchedAt: snapshot?.fetchedAt ?? null,
         now,
       },
-      modeFinal === "fast" ? { brakeMinPct: RAPIDO.freioMinPct, preservedReferenceMin: RAPIDO.fundoPreservadoMin } : undefined,
+      brakeRadarOptionsForMode(modeFinal),
     ),
     [snapshot, now, modeFinal],
   );
@@ -323,7 +340,7 @@ export function BtcBrakeRadar({
     .replace(/\bBTC\b/g, assetCode)
     .replace(/Bitcoin/g, asset.name);
 
-  const bar = barView(reading, modeFinal === "fast" ? RAPIDO.freioMinPct : 25);
+  const bar = barView(reading, brakeMinPct);
   // Referência fechada de 15m usada somente nos cálculos; a cotação exibida é
   // o spot atual do próprio ativo.
   const referencePrice = reading.lastClose15m;
@@ -334,7 +351,7 @@ export function BtcBrakeRadar({
     ? 0
     : Math.max(0, Math.min(100, (reading.preservedMinutes / (BRAKE_PRESERVED_REFERENCE_MIN * 2)) * 100));
   // Mínima 30d (somente exibição): menor low entre candles 1d fechados (30d)
-  // e candles 15M carregados (24h), para não excluir o fundo de hoje.
+  // e candles 15M carregados (24h), com fallback limpo para "Mín. 24h" se 1d falhar.
   const dailyMin = dailyRef?.minLow ?? null;
   const dailyMinAt = dailyRef?.minLowAt ?? null;
   let m15MinLow: number | null = null;
@@ -347,37 +364,58 @@ export function BtcBrakeRadar({
       m15MinLowAt = Number(barCandidate.openTime);
     }
   }
-  let minimum30d: number | null = null;
-  let minimum30dAt: number | null = null;
+  let minimumRef: number | null = null;
+  let minimumRefAt: number | null = null;
+  let minimumRefLabel = "Mín. 30d";
   if (dailyRef) {
     if (dailyMin !== null && (m15MinLow === null || dailyMin <= m15MinLow)) {
-      minimum30d = dailyMin;
-      minimum30dAt = dailyMinAt;
+      minimumRef = dailyMin;
+      minimumRefAt = dailyMinAt;
     } else if (m15MinLow !== null) {
-      minimum30d = m15MinLow;
-      minimum30dAt = m15MinLowAt;
+      minimumRef = m15MinLow;
+      minimumRefAt = m15MinLowAt;
     }
+  } else if (dailyRefStatus === "failed" && m15MinLow !== null) {
+    minimumRef = m15MinLow;
+    minimumRefAt = m15MinLowAt;
+    minimumRefLabel = "Mín. 24h";
   }
   const distanceBase = validLivePrice ?? reading.lastClose15m ?? null;
-  const minimum30dDistancePct = minimum30d !== null && distanceBase !== null && distanceBase > 0
-    ? ((minimum30d / distanceBase) - 1) * 100
+  const minimumRefDistancePct = minimumRef !== null && distanceBase !== null && distanceBase > 0
+    ? ((minimumRef / distanceBase) - 1) * 100
     : null;
 
   const entry = validLivePrice ?? reading.lastClose15m;
+  const closedEntry = reading.lastClose15m;
   const stop = reading.minimum12h !== null ? reading.minimum12h * 0.998 : null;
   const amplitude = reading.maximum12h !== null && reading.minimum12h !== null ? reading.maximum12h - reading.minimum12h : null;
-  const target50 = reading.minimum12h !== null && amplitude !== null ? reading.minimum12h + amplitude * .5 : null;
-  const target100 = reading.maximum12h;
-  // Abaixo da mínima/stop não existe setup operacional: os níveis anteriores
-  // continuam apenas como referência histórica até uma nova mínima válida.
-  const setupInvalidated = entry !== null && ((reading.minimum12h !== null && entry < reading.minimum12h) || (stop !== null && entry <= stop));
-  const risk = !setupInvalidated && entry !== null && stop !== null && entry > stop ? (entry - stop) / entry * 100 : null;
-  const liveRecovery = entry !== null && reading.minimum12h !== null && amplitude !== null && amplitude > 0 ? (entry - reading.minimum12h) / amplitude * 100 : null;
+  const setupMap = resolveSetupMapState(reading, modeFinal, entry);
+  const { target50, target100 } = setupMap;
+  // Invalidação estrutural usa exclusivamente candles fechados.
+  const setupInvalidated = closedEntry !== null && (
+    (reading.minimum12h !== null && closedEntry < reading.minimum12h)
+    || (stop !== null && closedEntry <= stop)
+  );
+  // Avisos visuais ao vivo (não bloqueantes: não alteram veredito nem motor).
+  const liveBelowMin = validLivePrice !== null && (
+    (reading.minimum12h !== null && validLivePrice < reading.minimum12h)
+    || (stop !== null && validLivePrice <= stop)
+  );
+  const liveAboveOrigin = validLivePrice !== null
+    && reading.maximum12h !== null
+    && validLivePrice > reading.maximum12h;
+  const risk = !setupMap.suppressed && !setupInvalidated && entry !== null && stop !== null && entry > stop
+    ? ((entry - stop) / entry) * 100
+    : null;
+  const conservativeRR = !setupMap.suppressed && !setupInvalidated
+    ? calcFastRR(entry, stop, target100)
+    : null;
+  const liveRecovery = entry !== null && reading.minimum12h !== null && amplitude !== null && amplitude > 0
+    ? ((entry - reading.minimum12h) / amplitude) * 100
+    : null;
   const closedRecovery = reading.retracementPct;
   const emaDistance = entry !== null && reading.ema9 !== null ? (entry / reading.ema9 - 1) * 100 : null;
   const closedBars = snapshot?.m15 ?? [];
-  const last15 = closedBars.at(-1) ?? null;
-  const closedEmaDistance = reading.lastClose15m !== null && reading.ema9 !== null ? (reading.lastClose15m / reading.ema9 - 1) * 100 : null;
   const fmtHHMM = (value: number | null | undefined) => {
     if (value === null || value === undefined || !Number.isFinite(value)) return "—";
     return new Date(value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -388,106 +426,127 @@ export function BtcBrakeRadar({
     const start = end - intervalMs;
     return `${fmtHHMM(start)}–${fmtHHMM(end)}`;
   };
-  type CheckState = "confirmed" | "waiting" | "invalid" | "unavailable";
-  const context1h: CheckState = reading.previousReturnPct === null || reading.recentReturnPct === null
-    ? "unavailable"
-    : reading.recentReturnPct < 0 || reading.accelerating
-      ? "invalid"
-      : reading.previousReturnPct < 0 && reading.recentReturnPct >= 0 && reading.brakeApplicable && (reading.brakePct ?? 0) >= 25
-        ? "confirmed"
-        : "waiting";
-  const conservativeChecks: { label: string; state: CheckState }[] = [
-    { label: "Fundo preservado por 60 min", state: reading.preservedMinutes === null ? "unavailable" : setupInvalidated ? "invalid" : preservedMet ? "confirmed" : "waiting" },
-    { label: `Fechamento 15M (${fmtHHMM(last15?.closeTime ?? null)}) acima da EMA9`, state: reading.lastClose15m === null || reading.ema9 === null ? "unavailable" : setupInvalidated || reading.lastClose15m < reading.ema9 ? "invalid" : reading.lastClose15m > reading.ema9 ? "confirmed" : "waiting" },
-    { label: "Freio da queda (mín. 25%)", state: !reading.brakeApplicable || reading.brakePct === null ? "unavailable" : (reading.brakePct >= 25 ? "confirmed" : "waiting") },
-    { label: "Contexto 1H favorável", state: context1h },
-  ];
-  const conservativeConfirmed = !setupInvalidated && conservativeChecks.every((check) => check.state === "confirmed");
-  const direction = setupInvalidated ? "MÍNIMA ROMPIDA"
-    : reading.state === "UNSTABLE" || reading.state === "ACCELERATING" ? "QUEDA EM ANDAMENTO"
-      : reading.recovery && reading.recentReturnPct !== null && reading.recentReturnPct > 0 ? "RECUPERAÇÃO GANHANDO FORÇA"
-        : reading.recovery ? "RECUPERAÇÃO EM OBSERVAÇÃO" : "QUEDA EM ANDAMENTO";
-  const quality = setupInvalidated ? "FUNDO ROMPIDO"
-    : conservativeConfirmed ? "REVERSÃO CONFIRMADA"
-      : reading.state === "UNSTABLE" || reading.state === "ACCELERATING" || !reading.brakeApplicable ? "SEM ESTABILIZAÇÃO"
-        : preservedMet ? "FUNDO PRESERVADO" : "TESTANDO O FUNDO";
-  const recoveryClass = (value: number | null) => value === null ? "brMuted" : value < 0 ? "brNegative" : value > 0 ? "brPositive" : "brCaution";
-  const recentVolume = closedBars.slice(-12).reduce((sum, barCandidate) => sum + barCandidate.volume, 0);
-  const olderBars = closedBars.slice(-96, -12);
-  const avgVolume3h = olderBars.length ? olderBars.reduce((sum, barCandidate) => sum + barCandidate.volume, 0) / (olderBars.length / 12) : null;
-  const volumeRatio = avgVolume3h && avgVolume3h > 0 ? recentVolume / avgVolume3h : null;
-  const volumeStabilizing = quality !== "SEM ESTABILIZAÇÃO" && quality !== "FUNDO ROMPIDO";
-  const volumeTone = volumeRatio === null ? "brMuted" : (volumeStabilizing && volumeRatio >= 1 ? "brPositive" : "brMuted");
-  const volumeHeadline = volumeRatio === null ? "—" : `${volumeRatio >= 1 ? "▲" : "▼"} ${volumeRatio.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×`;
-  const volumeDetail = volumeRatio === null ? "" : `a média 24h · volume na queda · ${volumeStabilizing ? "estabilização em observação" : "sem estabilização"}`;
 
-  // ── Modo Rápido — gatilho 5M ─────────────────────────────────────────────
+  // Contexto 1H real vindo de `reading.structure1h*` (sem confundir com blocos 3h).
+  const structure1hStatus: "approved" | "rejected" | "unavailable" = !reading.structure1hAvailable
+    ? "unavailable"
+    : reading.structure1hApproved
+      ? "approved"
+      : "rejected";
+  const structure1hLabel = structure1hStatus === "approved"
+    ? "Aprovado"
+    : structure1hStatus === "rejected"
+      ? "Reprovado"
+      : "Indisponível";
+  const structure1hDetailBits: string[] = [];
+  if (reading.structure1hAvailable) {
+    if (reading.structure1hBelowEma20) {
+      structure1hDetailBits.push(
+        `EMA9 ${reading.structure1hCloseAboveEma9 ? "✓" : "○"}`,
+        `Mín. preserv. ${reading.structure1hLowPreserved ? "✓" : "○"}`,
+        `Fech. asc. ${reading.structure1hCloseAscending ? "✓" : "○"}`,
+      );
+    } else {
+      structure1hDetailBits.push("Fech. ≥ EMA20 1H");
+    }
+  }
+  const structure1hTitle = reading.structure1hAvailable
+    ? (reading.structure1hReasons.length
+      ? `Motivos 1H: ${reading.structure1hReasons.join("; ")}`
+      : `EMA9 1H: ${fmtPrice(reading.structure1hEma9)} · EMA20 1H: ${fmtPrice(reading.structure1hEma20)}`)
+    : "Dados horários insuficientes ou desatualizados";
+
+  // ── Modo Rápido — gatilho 5M (helpers exportados de lib/brake-radar.ts) ──
   const m5 = snapshot?.m5 ?? [];
   const ema5 = emaLast(m5.map((barCandidate) => barCandidate.close), 9);
   const last5 = m5.at(-1) ?? null;
   const prior5 = m5.at(-2) ?? null;
-  const fastCriteria = last5 && prior5 && ema5 !== null ? [last5.close > ema5, last5.close > prior5.high] as const : null;
-  const fastTriggerCount = fastCriteria ? fastCriteria.filter(Boolean).length : 0;
-  const fastTriggerState = fastCriteria ? (fastTriggerCount === 2 ? "DISPARADO" : fastTriggerCount === 1 ? "ARMADO" : "AGUARDANDO") : "INDISPONÍVEL";
-  const fastAgainstTrend = Boolean(fastTriggerCount === 2 && (context1h === "invalid" || quality === "SEM ESTABILIZAÇÃO"));
+  const fastTrigger = calcFastTrigger({
+    lastClose: last5?.close ?? null,
+    ema9: ema5,
+    previousHigh: prior5?.high ?? null,
+  });
+  const fastCriteria = fastTrigger.criteria;
+  const fastTriggerCount = fastTrigger.count;
+  const fastTriggerState = fastTrigger.state;
   const fastDistanceEma5 = last5 && ema5 !== null ? (last5.close / ema5 - 1) * 100 : null;
   const fastDistancePrevHigh = last5 && prior5 ? (last5.close / prior5.high - 1) * 100 : null;
-  const last12m5Low = m5.slice(-RAPIDO.stopLookback5m).reduce<number | null>((min, barCandidate) => {
-    const low = Number(barCandidate.low);
-    if (!Number.isFinite(low) || low <= 0) return min;
-    return min === null || low < min ? low : min;
-  }, null);
-  const fastStopPct = entry !== null ? entry * (1 - RAPIDO.stopMaxPct / 100) : null;
-  const fastStop = entry !== null ? Math.max(last12m5Low ?? -Infinity, fastStopPct ?? -Infinity) : null;
-  const fastStopValid = fastStop !== null && Number.isFinite(fastStop) && fastStop > 0 && entry !== null && fastStop < entry;
-  const fastStopFinal = fastStopValid ? fastStop : null;
-  const fastTargetPrincipal = RAPIDO.alvoPrincipal === "alvo50" ? target50 : target100;
+  const m5Lows = m5.map((barCandidate) => Number(barCandidate.low));
+  const fastStopFinal = calcFastStop(entry, m5Lows, BRAKE_FAST_STOP_MAX_PCT, BRAKE_FAST_STOP_LOOKBACK_5M);
+  const fastTargetPrincipal = target50;
   const fastTarget2 = target100;
-  const fastSetupInvalidated = entry !== null && ((reading.minimum12h !== null && entry < reading.minimum12h) || (fastStopFinal !== null && entry <= fastStopFinal));
-  const fastRisk = !fastSetupInvalidated && entry !== null && fastStopFinal !== null && entry > fastStopFinal ? (entry - fastStopFinal) / entry * 100 : null;
-  const fastRR = !fastSetupInvalidated && fastRisk !== null && fastRisk > 0 && fastTargetPrincipal !== null && entry !== null ? (fastTargetPrincipal - entry) / (entry * fastRisk / 100) : null;
-  const fastPreservedMet = reading.preservedMinutes !== null && reading.preservedMinutes >= RAPIDO.fundoPreservadoMin;
-  const fastPreservedTrack = reading.preservedMinutes === null ? 0 : Math.max(0, Math.min(100, (reading.preservedMinutes / (RAPIDO.fundoPreservadoMin * 2)) * 100));
+  const fastSetupInvalidated = closedEntry !== null && (
+    (reading.minimum12h !== null && closedEntry < reading.minimum12h)
+    || (fastStopFinal !== null && closedEntry <= fastStopFinal)
+  );
+  const fastRisk = !setupMap.suppressed && !fastSetupInvalidated && entry !== null && fastStopFinal !== null && entry > fastStopFinal
+    ? ((entry - fastStopFinal) / entry) * 100
+    : null;
+  const fastRR = !setupMap.suppressed && !fastSetupInvalidated
+    ? calcFastRR(entry, fastStopFinal, fastTargetPrincipal)
+    : null;
+  const fastPreservedMet = reading.preservedMinutes !== null && reading.preservedMinutes >= BRAKE_FAST_PRESERVED_REFERENCE_MIN;
+  const fastPreservedTrack = reading.preservedMinutes === null
+    ? 0
+    : Math.max(0, Math.min(100, (reading.preservedMinutes / (BRAKE_FAST_PRESERVED_REFERENCE_MIN * 2)) * 100));
   const fastPreservedMark = 50; // 15 min em escala 0..30 min
-  const preservedRefMin = modeFinal === "fast" ? RAPIDO.fundoPreservadoMin : BRAKE_PRESERVED_REFERENCE_MIN;
+
+  // Veredito operacional único vindo exclusivamente do motor (candles fechados).
+  const verdict = resolveOperationalVerdict(
+    reading,
+    modeFinal,
+    modeFinal === "fast" ? fastTrigger : undefined,
+  );
+  const operationalStatus = verdict.status;
+  const entryAuthorized = operationalStatus === "ENTRADA LIBERADA";
+  const fastAgainstTrend = verdict.againstTrend;
+  const operationalReason = verdict.blockedReason ?? verdict.reason.replace(/\bBTC\b/g, assetCode).replace(/Bitcoin/g, asset.name);
+  const technicalLabel = verdict.title;
+
   const freioReason = !reading.brakeApplicable
     ? (!reading.hasDrop
       ? "n/d: sem queda relevante"
-      : reading.preservedMinutes !== null && reading.preservedMinutes < preservedRefMin
-        ? `n/d: exige fundo preservado ≥ ${preservedRefMin} min`
+      : reading.previousReturnPct !== null && Math.abs(reading.previousReturnPct) < 0.5
+        ? "n/d: bloco anterior de 3h sem queda relevante"
         : "n/d: freio não aplicável neste contexto")
     : reading.brakePct === null
       ? "n/d: dados insuficientes"
       : null;
-  // O diagnóstico de preço (reading) não autoriza operação. Esta decisão única
-  // abastece selo, AÇÃO e o estado do setup/DCA em ambos os modos.
-  const operationalBlocked = reading.state === "UNAVAILABLE"
-    || setupInvalidated
-    || fastSetupInvalidated
-    || reading.state === "ACCELERATING"
-    || reading.state === "UNSTABLE";
-  const operationalStatus = operationalBlocked
-    ? "ENTRADA BLOQUEADA"
-    : modeFinal === "fast"
-      ? fastTriggerCount === 2 ? "ENTRADA LIBERADA" : "AGUARDAR CONFIRMAÇÃO"
-      : conservativeConfirmed ? "ENTRADA LIBERADA" : "AGUARDAR CONFIRMAÇÃO";
-  const entryAuthorized = operationalStatus === "ENTRADA LIBERADA";
-  const operationalReason = operationalBlocked
-    ? (setupInvalidated || fastSetupInvalidated ? "Setup invalidado: aguardar nova referência." : displayReason)
-    : modeFinal === "fast"
-      ? `Gatilho 5M ${fastTriggerCount}/2 ${fastTriggerState}${fastAgainstTrend ? "; contexto 1H contrário permanece como alerta." : "."}`
-      : `${conservativeChecks.filter((check) => check.state === "confirmed").length}/4 confirmações; ${conservativeConfirmed ? "todos os filtros obrigatórios foram atendidos." : "filtros obrigatórios ainda incompletos."}`;
-  const technicalLabel = reading.recovery && !entryAuthorized
-    ? "RECUPERAÇÃO EM OBSERVAÇÃO"
-    : entryAuthorized ? "REAÇÃO CONFIRMADA"
-      : reading.label;
 
-  const fmtRR = (value: number | null) => value !== null && Number.isFinite(value) ? `1 : ${value.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}` : "—";
+  const recoveryClass = (value: number | null) => value === null ? "brMuted" : value < 0 ? "brNegative" : value > 0 ? "brPositive" : "brCaution";
+  const recentVolume = closedBars.slice(-12).reduce((sum, barCandidate) => sum + barCandidate.volume, 0);
+  const olderBars = closedBars.slice(-96, -12);
+  const olderHours = Math.round((olderBars.length * 15) / 60);
+  const avgVolume3h = olderBars.length ? olderBars.reduce((sum, barCandidate) => sum + barCandidate.volume, 0) / (olderBars.length / 12) : null;
+  const volumeRatio = avgVolume3h && avgVolume3h > 0 ? recentVolume / avgVolume3h : null;
+  const volumeInDrop = reading.state === "ACCELERATING" || reading.state === "UNSTABLE";
+  const volumeStabilizing = verdict.quality !== "SEM ESTABILIZAÇÃO" && verdict.quality !== "DADOS INDISPONÍVEIS";
+  const volumeTone = volumeRatio === null
+    ? "brMuted"
+    : volumeInDrop && volumeRatio >= 1
+      ? "brNegative"
+      : volumeStabilizing && volumeRatio >= 1
+        ? "brPositive"
+        : "brMuted";
+  const volumeHeadline = volumeRatio === null ? "—" : `${volumeRatio >= 1 ? "▲" : "▼"} ${volumeRatio.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×`;
+  const volumeWindowLabel = olderHours > 0 ? `${olderHours}H` : "21H";
+  const volumeContextText = !reading.hasDrop || reading.state === "NO_DROP"
+    ? "volume no período"
+    : "volume na queda";
+  const volumeStatusText = verdict.quality === "FREIO NÃO MENSURÁVEL"
+    ? "freio não mensurável"
+    : volumeStabilizing
+      ? "estabilização em observação"
+      : "sem estabilização";
+  const volumeDetail = volumeRatio === null ? "" : `a média ${volumeWindowLabel.toLowerCase()} · ${volumeContextText} · ${volumeStatusText}`;
+
+  const fmtRR = (value: number | null) => value !== null && Number.isFinite(value) && value > 0
+    ? `1 : ${value.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
+    : "n/d";
 
   return (
     <article
       className={`card brakeRadar tone-${reading.tone}`}
-      aria-live="polite"
       aria-label={`Radar de freio da queda do ${asset.name}`}
     >
       <div className="brHead">
@@ -523,8 +582,8 @@ export function BtcBrakeRadar({
               <small className="brQuoteRef">Preço ao vivo (tick) · ref. 15M: {fmtCurrentPrice(referencePrice)}</small>
           )}
         </div>
-        <div className="brHeadSide">
-          <span className={`brBadge${entryAuthorized ? " brBadgeSpeculative" : ""}`}>{operationalStatus}</span>
+        <div className="brHeadSide" aria-live="polite">
+          <span className={`brBadge${operationalStatus === "GATILHO 5M DISPARADO" ? " brBadgeSpeculative" : ""}`}>{operationalStatus}</span>
           <small className="brUpdated">Snapshot 15M atualizado às {fmtTime(reading.updatedAt)}</small>
         </div>
       </div>
@@ -533,12 +592,15 @@ export function BtcBrakeRadar({
         <div className="brOperationalGrid">
           <div className={`brOpCard brMap${entryAuthorized ? "" : " brMapHypothetical"}`}>
             <span>{entryAuthorized ? "SETUP ATIVO" : "CENÁRIO HIPOTÉTICO — não ativo"} · MAPA DO SETUP</span>
-            {modeFinal === "fast" ? (
+            {setupMap.suppressed ? (
+              <p className="brFastMeta">{setupMap.message}</p>
+            ) : modeFinal === "fast" ? (
               <>
                 <dl>
                   <div><dt>Entrada de referência</dt><dd>{fastSetupInvalidated ? "INVÁLIDA" : fmtPrice(entry)}</dd></div>
                   <div><dt>Stop técnico</dt><dd className="brNegative">{fmtPrice(fastStopFinal)}</dd></div>
                   <div><dt>Custo do erro</dt><dd>{fmtPct(fastRisk)}</dd></div>
+                  <div><dt>Nível 20% (ref. retração)</dt><dd>{fmtPrice(reading.targetDcaPrice)}</dd></div>
                   <div><dt>Alvo principal (50%)</dt><dd className={fastSetupInvalidated ? "brMuted" : "brPositive"}>{fmtPrice(fastTargetPrincipal)}</dd></div>
                   <div><dt>Alvo 2 (topo amplitude)</dt><dd className={fastSetupInvalidated ? "brMuted" : "brPositive"}>{fmtPrice(fastTarget2)}</dd></div>
                   <div className="brMapRr"><dt>Risco Retorno</dt><dd className="brMapRrValue">{fmtRR(fastRR)}</dd></div>
@@ -550,14 +612,26 @@ export function BtcBrakeRadar({
                 <div><dt>Entrada de referência</dt><dd>{setupInvalidated ? "INVÁLIDA" : fmtPrice(entry)}</dd></div>
                 <div><dt>Stop técnico</dt><dd className="brNegative">{fmtPrice(stop)}</dd></div>
                 <div><dt>Custo do erro</dt><dd>{fmtPct(risk)}</dd></div>
-                <div><dt>Alvo 50% (histórico)</dt><dd className={setupInvalidated ? "brMuted" : "brPositive"}>{fmtPrice(target50)}</dd></div>
+                <div><dt>Nível 20% (ref. retração)</dt><dd>{fmtPrice(reading.targetDcaPrice)}</dd></div>
+                <div>
+                  <dt>Alvo 50% (histórico)</dt>
+                  <dd className={setupInvalidated || setupMap.target50Reached ? "brMuted" : "brPositive"}>
+                    {setupMap.target50Reached ? "Atingido" : fmtPrice(target50)}
+                  </dd>
+                </div>
                 <div><dt>Alvo principal (histórico)</dt><dd className={setupInvalidated ? "brMuted" : "brPositive"}>{fmtPrice(target100)}</dd></div>
-                <div className="brMapRr"><dt>Risco Retorno</dt><dd className="brMapRrValue">{risk !== null && target100 !== null && entry !== null && risk > 0 ? fmtRR((target100 - entry) / (entry * risk / 100)) : "—"}</dd></div>
+                <div className="brMapRr"><dt>Risco Retorno</dt><dd className="brMapRrValue">{fmtRR(conservativeRR)}</dd></div>
               </dl>
+            )}
+            {liveBelowMin && (
+              <small className="brFastMeta brCaution">Preço ao vivo abaixo da mínima — aguardando fechamento 15M</small>
+            )}
+            {setupMap.reason !== "CLOSED_ABOVE_ORIGIN" && setupMap.reason !== "LIVE_ABOVE_ORIGIN" && liveAboveOrigin && (
+              <small className="brFastMeta brCaution">Preço ao vivo acima do topo de 12h — aguardando fechamento 15M</small>
             )}
           </div>
           <div className="brOpCard brTrigger">
-            <span>{modeFinal === "fast" ? "GATILHO RÁPIDO (5M)" : `${conservativeChecks.filter((check) => check.state === "confirmed").length}/4 confirmações`}</span>
+            <span>{modeFinal === "fast" ? "GATILHO RÁPIDO (5M)" : `${reading.originalCriteriaMet}/5 critérios oficiais`}</span>
             {modeFinal === "fast" ? (
               fastCriteria ? (
                 <>
@@ -565,6 +639,7 @@ export function BtcBrakeRadar({
                     <b>{fastTriggerCount}/2 {fastTriggerState}</b>
                     {fastAgainstTrend && <span className="brFastContra">DISPARADO · CONTRA TENDÊNCIA</span>}
                   </div>
+                  <small className="brFastMeta">{verdict.engineSummary}</small>
                   <small className="brFastMeta">Sinal de curto prazo. Não substitui o veredito 15M/1H.</small>
                   <small className="brFastMeta">Candle 5M fechado: {fmtHHMMRange(last5?.closeTime ?? null, 5 * 60_000)}</small>
                   <small className="brFastDistance">Fech. 5M vs EMA9 5M: {fmtPct(fastDistanceEma5, true)} · vs máxima anterior: {fmtPct(fastDistancePrevHigh, true)}</small>
@@ -572,35 +647,57 @@ export function BtcBrakeRadar({
                     <li className={fastCriteria[0] ? "confirmed" : "waiting"}>{fastCriteria[0] ? "✓" : "○"} Fech. 5M acima da EMA9</li>
                     <li className={fastCriteria[1] ? "confirmed" : "waiting"}>{fastCriteria[1] ? "✓" : "○"} Fech. 5M acima da máxima anterior</li>
                   </ul>
-                  {fastAgainstTrend && <b className="brCaution">Risco alto: 1H contrário</b>}
+                  {verdict.blockedReason && <b className="brCaution">{verdict.blockedReason}</b>}
+                  {fastAgainstTrend && !verdict.blockedReason && <b className="brCaution">Risco alto: 1H contrário</b>}
                   {fastTriggerCount === 2 && <small className="brFastDisclaimer">Indicador técnico, não é recomendação</small>}
                 </>
               ) : (
                 <>
                   <b className={setupInvalidated ? "brNegative" : "brMuted"}>{setupInvalidated ? "SETUP INVALIDADO" : "GATILHO 5M INDISPONÍVEL"}</b>
+                  <small className="brFastMeta">{verdict.engineSummary}</small>
                   <p>Provisório (15M) · última tentativa: {fmtTime(snapshot?.fetchedAt ?? null)}</p>
                 </>
               )
             ) : (
-              <ul className="brCheckList">{conservativeChecks.map((check, index) => <li key={check.label} className={check.state}>{check.state === "confirmed" ? "✓" : check.state === "invalid" ? "✕" : check.state === "unavailable" ? "—" : "○"} {check.label}{index === 0 && `: ${reading.preservedMinutes ?? "—"} / 60 min`}{index === 1 && `: ${fmtPct(closedEmaDistance, true)} (precisa ≥ 0%)`}{index === 2 && `: ${reading.brakePct === null ? `n/d — ${(freioReason ?? "n/d: motivo indisponível").replace(/^n\/d:\s*/i, "")}` : fmtPct(reading.brakePct)}`}</li>)}</ul>
+              <ul className="brCheckList">
+                {reading.criteria.map((criterion) => {
+                  const stateClass = criterion.met ? "confirmed" : criterion.available ? "waiting" : "unavailable";
+                  const icon = criterion.met ? "✓" : criterion.available ? "○" : "—";
+                  return (
+                    <li key={criterion.id} className={stateClass}>
+                      {icon} {criterion.label}: {criterion.detail}
+                    </li>
+                  );
+                })}
+                <li
+                  className={reading.structure1hVetoed ? "invalid" : structure1hStatus === "approved" ? "confirmed" : "unavailable"}
+                  title={structure1hTitle}
+                >
+                  {reading.structure1hVetoed ? "✕" : structure1hStatus === "approved" ? "✓" : structure1hStatus === "rejected" ? "○" : "—"} Estrutura 1H: {structure1hLabel}{structure1hDetailBits.length ? ` (${structure1hDetailBits.join(" · ")})` : ""}
+                </li>
+              </ul>
             )}
           </div>
           <div className="brOpStats">
-            <div title="(preço atual − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO AO VIVO ⓘ</span><b className={recoveryClass(liveRecovery)}>{fmtPct(liveRecovery)}</b><small>da amplitude topo→mínima · inclui o candle em formação</small></div>
-            <div title="(fechamento 15M − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO FECHADA (15M) ⓘ</span><b className={recoveryClass(closedRecovery)}>{fmtPct(closedRecovery)}</b><small>da amplitude topo→mínima, não é ganho de preço</small></div>
-            <div title="(preço atual ÷ EMA9 15M − 1) × 100"><span>PREÇO VS. EMA9 (15M) · AO VIVO ⓘ</span><b className={emaDistance !== null && emaDistance < 0 ? "brNegative" : "brPositive"}>{fmtPct(emaDistance, true)}</b></div>
-            <div title="Desaceleração entre dois blocos fechados de 3h"><span>FREIO DA QUEDA ⓘ</span><b className={reading.brakeApplicable ? (reading.brakePct ?? 0) >= (modeFinal === "fast" ? RAPIDO.freioMinPct : 25) ? "brPositive" : "brCaution" : "brMuted"}>{reading.brakeApplicable ? fmtPct(reading.brakePct) : "n/d"}</b><small>{reading.brakeApplicable ? `limite ${modeFinal === "fast" ? RAPIDO.freioMinPct : 25}% (${modeFinal === "fast" ? "Rápido" : "Conservador"})` : (freioReason ?? "motivo indisponível")}</small></div>
+            <div title="(preço atual − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO AO VIVO ⓘ</span><b className={recoveryClass(liveRecovery)}>{fmtRecoveryPct(liveRecovery)}</b><small>da amplitude topo→mínima · inclui o candle em formação</small></div>
+            <div title="RECUPERAÇÃO DA QUEDA — (fechamento 15M − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO FECHADA (15M) ⓘ</span><b className={recoveryClass(closedRecovery)}>{fmtRecoveryPct(closedRecovery)}</b><small>da amplitude topo→mínima, não é ganho de preço</small></div>
+            <div title="(preço atual ÷ EMA9 15M − 1) × 100"><span>PREÇO VS. EMA9 (15M) · AO VIVO ⓘ</span><b className={emaDistance === null ? "brMuted" : emaDistance < 0 ? "brNegative" : "brPositive"}>{fmtPct(emaDistance, true)}</b></div>
+            <div title="Desaceleração entre dois blocos fechados de 3h"><span>FREIO DA QUEDA ⓘ</span><b className={reading.brakeApplicable ? (reading.brakePct ?? 0) >= brakeMinPct ? "brPositive" : "brCaution" : "brMuted"}>{reading.brakeApplicable ? fmtPct(reading.brakePct) : "n/d"}</b><small>{reading.brakeApplicable ? `limite ${brakeMinPct}% (${modeFinal === "fast" ? "Rápido" : "Conservador"})` : (freioReason ?? "motivo indisponível")}</small></div>
           </div>
         </div>
-        <div className="brDiagnostics"><span>DIREÇÃO <b>{direction}</b></span><span>QUALIDADE <b>{quality}</b></span><span>CONTEXTO 1H <b>{context1h === "confirmed" ? "Favorável" : context1h === "invalid" ? "Contrário" : context1h === "unavailable" ? "Indisponível" : "Neutro"}</b></span></div>
+        <div className="brDiagnostics">
+          <span>DIREÇÃO <b>{verdict.direction}</b></span>
+          <span>QUALIDADE <b>{verdict.quality}</b></span>
+          <span title={structure1hTitle}>CONTEXTO 1H <b>{structure1hLabel}{reading.structure1hAvailable && reading.structure1hBelowEma20 ? " (abaixo EMA20)" : ""}</b></span>
+        </div>
       </section>
 
       <div className="brMetrics brMetricsTwo">
         <div className="brMetric">
-          <span title="RECUPERAÇÃO DA QUEDA — retorno entre os 3h mais recentes">MOVIMENTO RECENTE (3H) ⓘ</span>
+          <span title="Blocos 3h — variação percentual dos 3h mais recentes em relação aos 3h anteriores">MOVIMENTO RECENTE (3H) ⓘ</span>
           <b className={returnTone(reading.recentReturnPct)}>{fmtPct(reading.recentReturnPct, true)}</b>
           <small className="brMetricSub">
-            Anterior: <span className={returnTone(reading.previousReturnPct)}>{fmtPct(reading.previousReturnPct, true)} (3h)</span>
+            Blocos 3h · Anterior: <span className={returnTone(reading.previousReturnPct)}>{fmtPct(reading.previousReturnPct, true)}</span>
           </small>
         </div>
         <div className="brMetric">
@@ -610,9 +707,9 @@ export function BtcBrakeRadar({
               <b className={fastPreservedMet ? "brPositive" : preservedTone(reading)}>{preservedText}</b>
               <div className={`brPreserveTrack${fastPreservedMet ? " brPreserveTrackMet" : ""}`} aria-hidden="true">
                 <i style={{ width: `${fastPreservedTrack}%` }} />
-                <em style={{ left: `${fastPreservedMark}%` }} title={`Referência de ${RAPIDO.fundoPreservadoMin} minutos`} />
+                <em style={{ left: `${fastPreservedMark}%` }} title={`Referência de ${BRAKE_FAST_PRESERVED_REFERENCE_MIN} minutos`} />
               </div>
-              <small className="brMetricSub">{fastPreservedMet ? `meta ${RAPIDO.fundoPreservadoMin} min atingida` : `meta ${RAPIDO.fundoPreservadoMin} min`}</small>
+              <small className="brMetricSub">{fastPreservedMet ? `meta ${BRAKE_FAST_PRESERVED_REFERENCE_MIN} min atingida` : `meta ${BRAKE_FAST_PRESERVED_REFERENCE_MIN} min`}</small>
             </>
           ) : (
             <>
@@ -633,13 +730,13 @@ export function BtcBrakeRadar({
           <b>{operationalStatus}</b>
           <p>{operationalReason} Movimento {fmtPct(reading.recentReturnPct, true)} (3h), {fmtPct(reading.dropPct, true)} (topo→mínima).</p>
         </div>
-        <div className="brVolumeCard" title="Volume dos últimos 12 candles de 15M comparado à média dos 24h anteriores"><span>VOLUME (3H VS MÉDIA 24H) ⓘ</span><b className={volumeTone}>{volumeHeadline}</b><small>{volumeDetail || "—"}</small></div>
+        <div className="brVolumeCard" title={`Volume dos últimos 12 candles de 15M comparado à média dos ${olderBars.length} candles (${volumeWindowLabel.toLowerCase()}) anteriores`}><span>VOLUME (3H VS MÉDIA {volumeWindowLabel}) ⓘ</span><b className={volumeTone}>{volumeHeadline}</b><small>{volumeDetail || "—"}</small></div>
       </div>
 
       <div className={`brBarArea${bar.track ? "" : " brBarAreaEmpty"}`}>
         <div className="brBarHead">
           <span>{bar.label}</span>
-          {bar.display ? <b>{bar.display}{reading.barMetric === "recovery" ? " · recuperação (ref. 20%)" : reading.barMetric === "brake" ? ` · freio (mín. ${modeFinal === "fast" ? RAPIDO.freioMinPct : 25}% ${modeFinal === "fast" ? "Rápido" : "Conservador"})` : ""}</b> : null}
+          {bar.display ? <b>{bar.display}{reading.barMetric === "recovery" ? " · recuperação (ref. 20%)" : reading.barMetric === "brake" ? ` · freio (mín. ${brakeMinPct}% ${modeFinal === "fast" ? "Rápido" : "Conservador"})` : ""}</b> : null}
         </div>
         {bar.track && (
           <div
@@ -661,20 +758,20 @@ export function BtcBrakeRadar({
           <div className="brContextRefs">
             <div className="brContextRef brRefMinima">
               <span>
-                Mín. 30d
-                {minimum30dDistancePct !== null ? (
-                  <small className="brRefLabelPct"> ({fmtPct(minimum30dDistancePct, true)}):</small>
+                {minimumRefLabel}
+                {minimumRefDistancePct !== null ? (
+                  <small className="brRefLabelPct"> ({fmtPct(minimumRefDistancePct, true)}):</small>
                 ) : (
                   ":"
                 )}
               </span>
               <b
-                className={`${minimum30d !== null ? "brNegative" : "brMuted"} brRefValueWithDate${minimum30d === null && dailyRefStatus !== "failed" ? " brRefPending" : ""}`}
-                title={minimum30dAt !== null ? `Fundo em ${fmtRefDate(minimum30dAt)}` : undefined}
+                className={`${minimumRef !== null ? "brNegative" : "brMuted"} brRefValueWithDate${minimumRef === null && dailyRefStatus !== "failed" ? " brRefPending" : ""}`}
+                title={minimumRefAt !== null ? `Fundo em ${fmtRefDate(minimumRefAt)}` : undefined}
               >
-                {minimum30d !== null ? fmtPrice(minimum30d) : (dailyRefStatus === "failed" ? "—" : "···")}
-                <small className={`brRefDate${minimum30dAt !== null && minimum30d !== null ? "" : " brRefDateHidden"}`} aria-hidden={!(minimum30dAt !== null && minimum30d !== null)}>
-                  {minimum30dAt !== null && minimum30d !== null ? fmtRefDate(minimum30dAt) : "00/00"}
+                {minimumRef !== null ? fmtPrice(minimumRef) : (dailyRefStatus === "failed" ? "—" : "···")}
+                <small className={`brRefDate${minimumRefAt !== null && minimumRef !== null ? "" : " brRefDateHidden"}`} aria-hidden={!(minimumRefAt !== null && minimumRef !== null)}>
+                  {minimumRefAt !== null && minimumRef !== null ? fmtRefDate(minimumRefAt) : "00/00"}
                 </small>
               </b>
             </div>
@@ -705,7 +802,7 @@ export function BtcBrakeRadar({
 
 
       <p className="brNote">
-        Nível 20% é referência de recuperação da amplitude, não ordem nem gatilho de compra. Somente candles fechados · Binance spot · atualização a cada 60s · não é recomendação.
+        Motor, veredito e critérios usam apenas candles fechados; cotação e distâncias ao vivo são informativas. Nível 20% é referência de retração da amplitude (exibida no Mapa do setup), não ordem nem gatilho de compra. Binance spot · atualização a cada 60s · não é recomendação.
       </p>
     </article>
   );

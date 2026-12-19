@@ -15,6 +15,7 @@ import {
   BRAKE_EXTRA_STORAGE_KEY,
   BRAKE_MAX_EXTRA_ASSETS,
   brakeAssetMeta,
+  brakeRadarOptionsForMode,
   fetchBrakeKlines,
   fetchBrakeSpotQuote,
   isBaseBrakeAssetSymbol,
@@ -63,6 +64,7 @@ function readingFor(
   snapshot: BrakeKlinesSnapshot | undefined,
   now: number,
   tab: RadarTab,
+  mode: RadarMode,
 ) {
   const input = {
     h1: snapshot?.h1 ?? [],
@@ -70,11 +72,18 @@ function readingFor(
     fetchedAt: snapshot?.fetchedAt ?? null,
     now,
   };
-  return tab === "fundos" ? analyzeBrakeRadar(input) : analyzeTopRadar(input);
+  return tab === "fundos"
+    ? analyzeBrakeRadar(input, brakeRadarOptionsForMode(mode))
+    : analyzeTopRadar(input);
 }
 
-function pillReading(snapshot: BrakeKlinesSnapshot | undefined, now: number, tab: RadarTab) {
-  const reading = readingFor(snapshot, now, tab);
+function pillReading(
+  snapshot: BrakeKlinesSnapshot | undefined,
+  now: number,
+  tab: RadarTab,
+  mode: RadarMode,
+) {
+  const reading = readingFor(snapshot, now, tab, mode);
   return {
     label: (tab === "fundos" ? fundLabels : topLabels)[reading.state] ?? "SEM DADOS",
     tone: reading.tone as BrakeTone,
@@ -109,6 +118,8 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
 
   const allowedSymbolsRef = useRef<Set<string>>(new Set());
   const selectedPillRef = useRef<HTMLButtonElement | null>(null);
+  const currentPriceRef = useRef<number | undefined>(currentPrice);
+  currentPriceRef.current = currentPrice;
 
   // Hidratação exclusivamente client-side, evitando mismatch de SSR.
   useEffect(() => {
@@ -220,12 +231,13 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
     };
   }, [symbolsKey]);
 
-  // Cotações informativas: uma chamada por par, no mesmo ciclo do snapshot.
+  // Cotações informativas: uma chamada por par (incluindo BTCUSDT para
+  // unificar a variação 24H com o mesmo ticker 24hr da Binance).
   useEffect(() => {
     let active = true;
     let running = false;
     const controller = new AbortController();
-    const symbols = allSymbols.filter((symbol) => symbol !== "BTCUSDT");
+    const symbols = allSymbols;
 
     const load = async () => {
       if (running) return;
@@ -257,6 +269,15 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
             if (!allowed.has(symbol)) return;
             if (result.status === "fulfilled") {
               next[symbol] = { state: "ready", updatedAt: stamp };
+            } else if (
+              symbol === "BTCUSDT"
+              && currentPriceRef.current !== undefined
+              && Number.isFinite(currentPriceRef.current)
+              && currentPriceRef.current > 0
+            ) {
+              // O preço ao vivo do BTC vem do stream principal da página: falha
+              // no ticker 24hr degrada apenas `changePct24h`, sem marcar falha.
+              if (previous[symbol]) next[symbol] = previous[symbol];
             } else {
               const previousValue = priorQuotes[symbol];
               next[symbol] = {
@@ -296,23 +317,18 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
     });
   }, [currentPrice]);
 
-  const btcDailyChangePct = useMemo(() => {
-    const snapshot = snapshots.BTCUSDT;
-    const reference = snapshot?.h1.at(-25)?.close;
-    const price = currentPrice ?? snapshot?.h1.at(-1)?.close;
-    return reference && price && Number.isFinite(reference) && Number.isFinite(price)
-      ? (price / reference - 1) * 100
-      : null;
-  }, [snapshots, currentPrice]);
-
   const quoteFor = useCallback(
     (symbol: string): RadarQuote | null => {
       if (symbol === "BTCUSDT") {
-        return { price: currentPrice ?? null, changePct24h: btcDailyChangePct };
+        const ticker = quotes.BTCUSDT ?? null;
+        return {
+          price: currentPrice ?? ticker?.price ?? null,
+          changePct24h: ticker?.changePct24h ?? null,
+        };
       }
       return quotes[symbol] ?? compareQuotes[symbol] ?? null;
     },
-    [btcDailyChangePct, compareQuotes, currentPrice, quotes],
+    [compareQuotes, currentPrice, quotes],
   );
 
   const readings = useMemo(() => {
@@ -323,10 +339,15 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
         fetchedAt: snapshots[symbol]?.fetchedAt ?? EMPTY_KLINE_INPUT.fetchedAt,
         now,
       };
-      return [symbol, tab === "fundos" ? analyzeBrakeRadar(input) : analyzeTopRadar(input)] as const;
+      return [
+        symbol,
+        tab === "fundos"
+          ? analyzeBrakeRadar(input, brakeRadarOptionsForMode(mode))
+          : analyzeTopRadar(input),
+      ] as const;
     });
     return Object.fromEntries(entries);
-  }, [allSymbols, snapshots, tab, now]);
+  }, [allSymbols, snapshots, tab, mode, now]);
 
   const validCompareSymbols = useMemo(
     () =>
@@ -488,7 +509,11 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
             <span className="rrKicker">CANDLES FECHADOS</span>
             <h3 className="rrTitle">RADAR DE REVERSÃO</h3>
           </div>
-          <span className="rrSource">BINANCE SPOT · 15M + 1H</span>
+          <span className="rrSource">
+            {tab === "fundos" && mode === "fast"
+              ? "BINANCE SPOT · 5M + 15M + 1H"
+              : "BINANCE SPOT · 15M + 1H"}
+          </span>
         </div>
         <div className="rrTabs" role="tablist" aria-label="Radar de reversão">
           <div className="rrTabGroup" role="tablist" aria-label="Estratégia">
@@ -521,7 +546,7 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
 
         <div className="rrAssets" role="group" aria-label="Ativos monitorados">
           {assets.map((asset) => {
-            const status = pillReading(snapshots[asset.symbol], now, tab);
+            const status = pillReading(snapshots[asset.symbol], now, tab, mode);
             return (
               <div className="rrAssetWrap" key={asset.symbol}>
                 <button
@@ -585,7 +610,7 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
             aria-label="Comparar ativos"
             title="Comparar dois ativos no modo técnico atual"
           >
-            <b>COMPARE</b>
+            <b>COMPARAR</b>
           </button>
         </div>
 
@@ -656,6 +681,7 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
         {compareOpen && (
           <RadarComparePanel
             mode={tab}
+            strategyMode={mode}
             symbols={validCompareSymbols}
             readings={readings}
             quotes={Object.fromEntries(

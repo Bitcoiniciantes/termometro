@@ -8,6 +8,8 @@
 
 import {
   formatPreservedMinutes,
+  resolveOperationalVerdict,
+  type BrakeRadarMode,
   type BrakeRadarReading,
   type BrakeTone,
 } from "../lib/brake-radar";
@@ -55,6 +57,7 @@ function toneOf(reading: CompareReading | undefined): BrakeTone {
 
 export function RadarComparePanel({
   mode,
+  strategyMode = "conservative",
   symbols,
   readings,
   quotes,
@@ -66,6 +69,7 @@ export function RadarComparePanel({
   onClose,
 }: {
   mode: RadarMode;
+  strategyMode?: BrakeRadarMode;
   /** Ativos com snapshot e leitura válidos no modo atual. */
   symbols: string[];
   readings: Record<string, CompareReading>;
@@ -77,7 +81,9 @@ export function RadarComparePanel({
   onChangeB: (symbol: string) => void;
   onClose: () => void;
 }) {
-  const modeLabel = mode === "fundos" ? "CAÇA-FUNDOS" : "CAÇA-TOPOS";
+  const modeLabel = mode === "fundos"
+    ? `CAÇA-FUNDOS (${strategyMode === "fast" ? "RÁPIDO" : "CONSERVADOR"})`
+    : "CAÇA-TOPOS";
 
   const renderCard = (symbol: string) => {
     if (!symbol) {
@@ -106,6 +112,10 @@ export function RadarComparePanel({
 
     if (mode === "fundos") {
       const r = reading as BrakeRadarReading;
+      const verdict = resolveOperationalVerdict(r, strategyMode);
+      const recoveryText = r.retracementPct !== null && r.retracementPct > 100
+        ? ">100% (acima do topo)"
+        : fmtComparePct(r.retracementPct);
       return (
         <div className={`rrCompareCard tone-${r.tone}`}>
           <div className="rrCompareHead">
@@ -115,7 +125,7 @@ export function RadarComparePanel({
           <dl className="rrCompareGrid">
             <div>
               <dt>Estado técnico</dt>
-              <dd className="rrCompareState">{r.label}</dd>
+              <dd className="rrCompareState">{verdict.title}</dd>
             </div>
             <div>
               <dt>Movimento recente (3h)</dt>
@@ -123,7 +133,7 @@ export function RadarComparePanel({
             </div>
             <div>
               <dt>Recuperação da queda</dt>
-              <dd>{fmtComparePct(r.retracementPct)}</dd>
+              <dd>{recoveryText}</dd>
             </div>
             <div>
               <dt>Fundo preservado</dt>
@@ -140,8 +150,8 @@ export function RadarComparePanel({
             <div className="rrCompareWide">
               <dt>Diagnóstico operacional</dt>
               <dd>
-                <strong>{r.action}</strong>
-                <small>{r.reason}</small>
+                <strong>{verdict.status}</strong>
+                <small>{verdict.blockedReason ?? verdict.reason}</small>
               </dd>
             </div>
           </dl>

@@ -28,6 +28,23 @@ export const BRAKE_MAX_MODERATE_PULLBACK_PCT = 0.5;
 // Referência visual de fundo preservado e nível de recuperação para DCA.
 export const BRAKE_PRESERVED_REFERENCE_MIN = 60;
 export const BRAKE_DCA_LEVEL_PCT = 20;
+// Modo Rápido (fonte única de verdade para motor, veredito e UI).
+export const BRAKE_FAST_MIN_BRAKE_PCT = 10;
+export const BRAKE_FAST_PRESERVED_REFERENCE_MIN = 15;
+export const BRAKE_FAST_STOP_MAX_PCT = 0.8;
+export const BRAKE_FAST_STOP_LOOKBACK_5M = 12;
+// Tolerância na virada da hora para evitar flicker em dados 1H válidos.
+export const BRAKE_H1_FRESHNESS_TOLERANCE_MS = 90_000;
+
+export type BrakeRadarMode = "fast" | "conservative";
+
+export function brakeRadarOptionsForMode(
+  mode: BrakeRadarMode,
+): { brakeMinPct: number; preservedReferenceMin: number } | undefined {
+  return mode === "fast"
+    ? { brakeMinPct: BRAKE_FAST_MIN_BRAKE_PCT, preservedReferenceMin: BRAKE_FAST_PRESERVED_REFERENCE_MIN }
+    : undefined;
+}
 // Abaixo disso a mínima é considerada recente (renovação nas últimas 1–2 velas).
 export const BRAKE_RECENT_NEW_LOW_CANDLES = 2;
 // Um bloco de 3h abaixo disso não é uma queda relevante a desacelerar. Evita
@@ -195,6 +212,16 @@ export type BrakeState =
 
 export type BrakeBarMetric = "brake" | "recovery" | "none";
 
+export type BrakeCriterionId = "drop" | "brake" | "preserved" | "retracement" | "ema9";
+
+export type BrakeCriterion = {
+  id: BrakeCriterionId;
+  label: string;
+  met: boolean;
+  available: boolean;
+  detail: string;
+};
+
 export type BrakeRadarReading = {
   state: BrakeState;
   label: string;
@@ -229,6 +256,12 @@ export type BrakeRadarReading = {
   structure1hCloseAboveEma9: boolean | null;
   structure1hLowPreserved: boolean | null;
   structure1hCloseAscending: boolean | null;
+  structure1hVetoed: boolean;
+  structure1hReasons: string[];
+  /** Cinco critérios oficiais do motor, consumidos diretamente pela UI. */
+  criteria: BrakeCriterion[];
+  /** true quando o fechamento 15M superou a máxima da amplitude de 12h monitorada. */
+  aboveDropOrigin: boolean;
   originalCriteriaMet: number;
   updatedAt: number | null;
   accelerating: boolean;
@@ -464,6 +497,16 @@ const ACTIONS: Record<BrakeState, string> = {
   REACTION: "DCA 1 LIBERADO — Cinco critérios técnicos atendidos.",
 };
 
+function defaultUnavailableCriteria(): BrakeCriterion[] {
+  return [
+    { id: "drop", label: "Queda relevante (mín. 1,5% em 12h)", met: false, available: false, detail: "dados indisponíveis" },
+    { id: "brake", label: `Freio da queda (mín. ${BRAKE_MIN_BRAKE_PCT}%)`, met: false, available: false, detail: "dados indisponíveis" },
+    { id: "preserved", label: `Fundo preservado (mín. ${BRAKE_PRESERVED_REFERENCE_MIN} min)`, met: false, available: false, detail: "dados indisponíveis" },
+    { id: "retracement", label: `Retração da queda (mín. ${BRAKE_MIN_RETRACEMENT_PCT}%)`, met: false, available: false, detail: "dados indisponíveis" },
+    { id: "ema9", label: "Fechamento 15M acima da EMA9", met: false, available: false, detail: "dados indisponíveis" },
+  ];
+}
+
 function unavailable(reason: string, updatedAt: number | null): BrakeRadarReading {
   return {
     state: "UNAVAILABLE",
@@ -495,6 +538,10 @@ function unavailable(reason: string, updatedAt: number | null): BrakeRadarReadin
     structure1hCloseAboveEma9: null,
     structure1hLowPreserved: null,
     structure1hCloseAscending: null,
+    structure1hVetoed: false,
+    structure1hReasons: [],
+    criteria: defaultUnavailableCriteria(),
+    aboveDropOrigin: false,
     originalCriteriaMet: 0,
     updatedAt,
     accelerating: false,
@@ -537,13 +584,18 @@ type H1Structure = {
   closeAscending: boolean | null;
 };
 
-export function assessH1Structure(bars: BrakeKline[], now: number): H1Structure {
+export function assessH1Structure(
+  bars: BrakeKline[],
+  now: number,
+  toleranceMs = BRAKE_H1_FRESHNESS_TOLERANCE_MS,
+): H1Structure {
   if (!isValidSeries(bars, BRAKE_H1_STRUCTURE_COUNT, BRAKE_H1_INTERVAL_MS)) {
     return { available: false, approved: false, belowEma20: false, ema9: null, ema20: null, reasons: [], close: null, previousClose: null, previousLow: null, closeAboveEma9: null, lowPreserved: null, closeAscending: null };
   }
   const h1 = bars.slice(-BRAKE_H1_STRUCTURE_COUNT);
   const last = h1[h1.length - 1];
-  if (last.closeTime > now || now - last.closeTime > BRAKE_H1_INTERVAL_MS + 1) {
+  const maxAgeMs = BRAKE_H1_INTERVAL_MS + Math.max(0, toleranceMs);
+  if (last.closeTime > now || now - last.closeTime > maxAgeMs) {
     return { available: false, approved: false, belowEma20: false, ema9: null, ema20: null, reasons: [], close: null, previousClose: null, previousLow: null, closeAboveEma9: null, lowPreserved: null, closeAscending: null };
   }
   const closes = h1.map((bar) => bar.close);
@@ -623,11 +675,11 @@ export function analyzeBrakeRadar(
   const dropWindow = findDrop12h(h1.slice(-12));
   const { previous, recent } = measurePeriodReturns(h1);
   const rawBrakePct = previous !== null && recent !== null ? computeBrakePct(previous, recent) : null;
-  // Retorno >= 0 depois de um bloco em queda não é "freio": é recuperação. Quando
-  // o bloco anterior está praticamente estável, não existe queda para desacelerar.
-  const rebound = previous !== null && recent !== null && previous < 0 && recent >= 0;
+  // Quando o bloco anterior está praticamente estável (|previous| < 0,5%), não
+  // existe queda relevante para desacelerar — evita freios inflados tanto em
+  // recuperação quanto quando o bloco recente também é negativo.
   const nearZeroPrevious = previous !== null && Math.abs(previous) < BRAKE_MIN_PREVIOUS_DECLINE_PCT;
-  const brakeApplicable = rawBrakePct !== null && !(rebound && nearZeroPrevious);
+  const brakeApplicable = rawBrakePct !== null && !nearZeroPrevious;
   const brakePct = brakeApplicable ? rawBrakePct : null;
   const structure = measureStructure(m15, dropWindow.minimumAt, dropWindow.minimum12h, dropWindow.maximum12h);
   const preservedMinutes = structure.candlesWithoutNewLow !== null
@@ -635,6 +687,15 @@ export function analyzeBrakeRadar(
     : null;
 
   const hasDrop = dropWindow.dropPct !== null && dropWindow.dropPct <= -BRAKE_DROP_THRESHOLD_PCT;
+  const aboveDropOrigin = Boolean(
+    dropWindow.maximum12h !== null
+    && structure.lastClose15m !== null
+    && structure.lastClose15m > dropWindow.maximum12h + EPSILON,
+  );
+  const minPreservedCandles = Math.max(
+    1,
+    Math.ceil(preservedReferenceMin / (BRAKE_M15_INTERVAL_MS / 60_000)),
+  );
   const range = dropWindow.maximum12h !== null && dropWindow.minimum12h !== null
     ? dropWindow.maximum12h - dropWindow.minimum12h
     : null;
@@ -663,24 +724,68 @@ export function analyzeBrakeRadar(
       ? (retracementRecovery || recentRecovery || (!brakeApplicable && recent !== null && recent >= 0))
       : recentRecovery);
 
+  const brakeMet = brakeApplicable && (brakePct ?? 0) >= brakeMinPct;
+  const preservedCriterionMet = (structure.candlesWithoutNewLow ?? 0) >= minPreservedCandles;
+  const retracementMet = (structure.retracementPct ?? -Infinity) >= BRAKE_MIN_RETRACEMENT_PCT;
   const reactionConfirmed = Boolean(
     hasDrop
-      && brakeApplicable
-      && (brakePct ?? 0) >= brakeMinPct
-      && (structure.candlesWithoutNewLow ?? 0) >= 4
-      && (structure.retracementPct ?? -Infinity) >= BRAKE_MIN_RETRACEMENT_PCT
+      && brakeMet
+      && preservedCriterionMet
+      && retracementMet
       && lastCloseAboveEma
   );
-  const originalCriteriaMet = [
-    hasDrop,
-    brakeApplicable && (brakePct ?? 0) >= brakeMinPct,
-    (structure.candlesWithoutNewLow ?? 0) >= 4,
-    (structure.retracementPct ?? -Infinity) >= BRAKE_MIN_RETRACEMENT_PCT,
-    lastCloseAboveEma,
-  ].filter(Boolean).length;
+  const emaDistPct = structure.lastClose15m !== null && structure.ema9 !== null && structure.ema9 > 0
+    ? ((structure.lastClose15m / structure.ema9) - 1) * 100
+    : null;
+  const criteria: BrakeCriterion[] = [
+    {
+      id: "drop",
+      label: "Queda relevante (mín. 1,5% em 12h)",
+      met: hasDrop,
+      available: dropWindow.dropPct !== null,
+      detail: dropWindow.dropPct !== null ? pctText(Math.abs(dropWindow.dropPct)) : "sem dados",
+    },
+    {
+      id: "brake",
+      label: `Freio da queda (mín. ${Math.round(brakeMinPct)}%)`,
+      met: brakeMet,
+      available: brakeApplicable && brakePct !== null,
+      detail: brakeApplicable && brakePct !== null ? pctText(brakePct) : "n/d: freio não mensurável",
+    },
+    {
+      id: "preserved",
+      label: `Fundo preservado (mín. ${Math.round(preservedReferenceMin)} min)`,
+      met: preservedCriterionMet,
+      available: preservedMinutes !== null,
+      detail: preservedMinutes !== null ? `${preservedMinutes} / ${Math.round(preservedReferenceMin)} min` : "sem dados",
+    },
+    {
+      id: "retracement",
+      label: `Retração da queda (mín. ${BRAKE_MIN_RETRACEMENT_PCT}%)`,
+      met: retracementMet,
+      available: structure.retracementPct !== null,
+      detail: structure.retracementPct === null
+        ? "sem dados"
+        : structure.retracementPct > 100
+          ? ">100% (acima do topo)"
+          : pctText(structure.retracementPct),
+    },
+    {
+      id: "ema9",
+      label: "Fechamento 15M acima da EMA9",
+      met: lastCloseAboveEma,
+      available: structure.lastClose15m !== null && structure.ema9 !== null,
+      detail: emaDistPct !== null ? `${pctText(emaDistPct, true)} (precisa > 0%)` : "sem dados",
+    },
+  ];
+  const originalCriteriaMet = criteria.filter((criterion) => criterion.met).length;
   // O filtro 1H é um veto final: somente é relevante quando os cinco
   // critérios originais já autorizariam DCA, preservando os demais estados.
   const structure1h = assessH1Structure(input.h1, now);
+  const structure1hVetoed = reactionConfirmed && (!structure1h.available || !structure1h.approved);
+  const structure1hReasons = structure1h.available
+    ? structure1h.reasons
+    : ["dados 1H insuficientes ou desatualizados"];
 
   const accelerating = previous !== null && recent !== null && previous < 0 && recent < previous;
   const measurableBrakeBelow = brakeApplicable && (brakePct ?? 0) < brakeMinPct;
@@ -803,21 +908,21 @@ export function analyzeBrakeRadar(
       ? `mas preservou a mínima por apenas ${preservedTxt}`
       : `e preservou a mínima por ${preservedTxt}`;
     const missing: string[] = [];
-    if ((structure.candlesWithoutNewLow ?? 0) < 4) {
+    if (!preservedCriterionMet) {
       missing.push(`pelo menos ${Math.round(preservedReferenceMin)} minutos de fundo preservado`);
     }
-    if ((structure.retracementPct ?? 0) < BRAKE_MIN_RETRACEMENT_PCT) {
+    if (!retracementMet) {
       missing.push("retração de pelo menos 20%");
     }
     if (!lastCloseAboveEma) missing.push("fechamento acima da EMA(9)");
-    if (!brakeApplicable || (brakePct ?? 0) < brakeMinPct) {
+    if (!brakeMet) {
       missing.push(`freio aplicável de pelo menos ${Math.round(brakeMinPct)}%`);
     }
     const pullbackClause = moderatePullback
       ? ` O recuo recente de ${recentTxt} é moderado e não caracteriza retomada da queda.`
       : "";
     reason = `Recuperação de ${pctText(structure.retracementPct ?? 0)} da amplitude da queda, ${preservedClause}.${pullbackClause} ${missing.length ? `Confirmação exige ${missing.join(", ")}.` : "Aguardando os demais critérios."}`;
-  } else if (brakeApplicable && (brakePct ?? 0) >= brakeMinPct) {
+  } else if (brakeMet) {
     state = "SLOWING";
     label = "QUEDA DESACELERANDO";
     tone = "amber";
@@ -826,7 +931,7 @@ export function analyzeBrakeRadar(
     if ((structure.retracementPct ?? 0) < BRAKE_MIN_REBOUND_RETRACEMENT_PCT) {
       missing.push(`recuperação de ${pctText(structure.retracementPct ?? 0)} (repique exige 15%)`);
     }
-    if ((structure.candlesWithoutNewLow ?? 0) < 4) {
+    if (!preservedCriterionMet) {
       missing.push(`fundo preservado de ${preservedTxt} (mínimo ${Math.round(preservedReferenceMin)} min)`);
     }
     if (!lastCloseAboveEma) missing.push("fechamento abaixo da EMA(9)");
@@ -881,6 +986,10 @@ export function analyzeBrakeRadar(
     structure1hCloseAboveEma9: structure1h.closeAboveEma9,
     structure1hLowPreserved: structure1h.lowPreserved,
     structure1hCloseAscending: structure1h.closeAscending,
+    structure1hVetoed,
+    structure1hReasons,
+    criteria,
+    aboveDropOrigin,
     originalCriteriaMet,
     updatedAt: fetchedAt,
     accelerating,
@@ -1082,7 +1191,9 @@ export function calcFastTrigger(input: FastTriggerInput): { criteria: [boolean, 
   return { criteria, count, state };
 }
 
-export function calcFastStop(entry: number | null, lows5m: number[], stopMaxPct = 0.8, lookback = 12): number | null {
+export type FastTriggerResult = ReturnType<typeof calcFastTrigger>;
+
+export function calcFastStop(entry: number | null, lows5m: number[], stopMaxPct = BRAKE_FAST_STOP_MAX_PCT, lookback = BRAKE_FAST_STOP_LOOKBACK_5M): number | null {
   if (entry === null || !Number.isFinite(entry) || entry <= 0) return null;
   const recent = lows5m.filter((v) => Number.isFinite(v) && v > 0).slice(-lookback);
   const minLow = recent.length ? Math.min(...recent) : null;
@@ -1097,8 +1208,334 @@ export function calcFastRR(entry: number | null, stop: number | null, targetPrin
   if (![entry, stop, targetPrincipal].every(Number.isFinite)) return null;
   const risk = entry - stop;
   const reward = targetPrincipal - entry;
-  if (risk <= 0) return null;
+  if (risk <= 0 || reward <= 0) return null;
   return reward / risk;
+}
+
+export type SetupMapSuppressionReason =
+  | "NONE"
+  | "CLOSED_ABOVE_ORIGIN"
+  | "LIVE_ABOVE_ORIGIN"
+  | "FAST_TARGET_SURPASSED";
+
+export type SetupMapState = {
+  suppressed: boolean;
+  reason: SetupMapSuppressionReason;
+  message: string | null;
+  target50Reached: boolean;
+  target50: number | null;
+  target100: number | null;
+};
+
+/**
+ * Resolve se o Mapa do setup deve suprimir alvos/R:R para evitar exibir
+ * níveis abaixo ou iguais à entrada exibida (fechada ou ao vivo).
+ */
+export function resolveSetupMapState(
+  reading: BrakeRadarReading,
+  mode: BrakeRadarMode,
+  entry: number | null,
+): SetupMapState {
+  const amplitude = reading.maximum12h !== null && reading.minimum12h !== null
+    ? reading.maximum12h - reading.minimum12h
+    : null;
+  const target50 = reading.minimum12h !== null && amplitude !== null
+    ? reading.minimum12h + amplitude * 0.5
+    : null;
+  const target100 = reading.maximum12h;
+  const validEntry = entry !== null && Number.isFinite(entry) ? entry : null;
+  const target50Reached = validEntry !== null && target50 !== null && validEntry >= target50;
+
+  if (reading.aboveDropOrigin) {
+    return {
+      suppressed: true,
+      reason: "CLOSED_ABOVE_ORIGIN",
+      message: "Sem setup de queda: preço já superou o topo da amplitude de 12h.",
+      target50Reached,
+      target50,
+      target100,
+    };
+  }
+  if (validEntry !== null && target100 !== null && validEntry >= target100) {
+    return {
+      suppressed: true,
+      reason: "LIVE_ABOVE_ORIGIN",
+      message: "Sem setup de queda: preço ao vivo já superou o topo da amplitude de 12h (aguardando fechamento 15M).",
+      target50Reached,
+      target50,
+      target100,
+    };
+  }
+  if (mode === "fast" && target50Reached) {
+    return {
+      suppressed: true,
+      reason: "FAST_TARGET_SURPASSED",
+      message: "Sem setup rápido: preço atual já atingiu ou superou o alvo principal (50%).",
+      target50Reached: true,
+      target50,
+      target100,
+    };
+  }
+  return {
+    suppressed: false,
+    reason: "NONE",
+    message: null,
+    target50Reached,
+    target50,
+    target100,
+  };
+}
+
+export type BrakeOperationalStatus =
+  | "ENTRADA LIBERADA"
+  | "GATILHO 5M DISPARADO"
+  | "AGUARDAR CONFIRMAÇÃO"
+  | "ENTRADA BLOQUEADA";
+
+export type BrakeOperationalVerdict = {
+  status: BrakeOperationalStatus;
+  title: string;
+  direction: string;
+  quality: string;
+  blockedReason: string | null;
+  reason: string;
+  engineSummary: string;
+  againstTrend: boolean;
+};
+
+/**
+ * Fonte única de verdade do veredito operacional do Radar de Freio da Queda.
+ * Baseia-se exclusivamente em candles fechados (`reading` + gatilho 5M opcional).
+ */
+export function resolveOperationalVerdict(
+  reading: BrakeRadarReading,
+  mode: BrakeRadarMode,
+  fastTriggerResult?: FastTriggerResult,
+): BrakeOperationalVerdict {
+  const brakeMinPct = mode === "fast" ? BRAKE_FAST_MIN_BRAKE_PCT : BRAKE_MIN_BRAKE_PCT;
+  const preservedRefMin = mode === "fast" ? BRAKE_FAST_PRESERVED_REFERENCE_MIN : BRAKE_PRESERVED_REFERENCE_MIN;
+
+  const direction = reading.state === "UNAVAILABLE"
+    ? "INDISPONÍVEL"
+    : reading.state === "NO_DROP"
+      ? "LATERAL / SEM TENDÊNCIA"
+      : reading.state === "ACCELERATING" || reading.state === "UNSTABLE"
+        ? "QUEDA EM ANDAMENTO"
+        : reading.aboveDropOrigin
+          ? "ACIMA DO TOPO DA QUEDA"
+          : reading.recovery && reading.recentReturnPct !== null && reading.recentReturnPct >= BRAKE_MIN_RECENT_REBOUND_PCT
+            ? "RECUPERAÇÃO GANHANDO FORÇA"
+            : reading.recovery && reading.recentReturnPct !== null && reading.recentReturnPct >= 0
+              ? "ESTABILIZAÇÃO / LEVE ALTA"
+              : reading.recovery
+                ? "RECUPERAÇÃO EM OBSERVAÇÃO"
+                : reading.state === "SLOWING"
+                  ? "QUEDA DESACELERANDO"
+                  : "LATERAL / SEM TENDÊNCIA";
+
+  const quality = reading.state === "UNAVAILABLE"
+    ? "DADOS INDISPONÍVEIS"
+    : reading.state === "NO_DROP"
+      ? "SEM QUEDA RELEVANTE"
+      : reading.state === "REACTION"
+        ? "REVERSÃO CONFIRMADA"
+        : reading.state === "ACCELERATING" || reading.state === "UNSTABLE"
+          ? "SEM ESTABILIZAÇÃO"
+          : reading.brakeApplicable && (reading.brakePct ?? 0) < brakeMinPct
+            ? "SEM ESTABILIZAÇÃO"
+            : !reading.brakeApplicable
+              ? (reading.state === "REBOUND" && (reading.preservedMinutes ?? -1) >= preservedRefMin
+                ? "RECUPERAÇÃO EM OBSERVAÇÃO"
+                : "FREIO NÃO MENSURÁVEL")
+              : (reading.preservedMinutes ?? -1) >= preservedRefMin
+                ? "FUNDO PRESERVADO"
+                : "TESTANDO O FUNDO";
+
+  const engineSummary = reading.structure1hVetoed
+    ? "Motor 15M/1H: BLOQUEADO 1H"
+    : reading.aboveDropOrigin
+      ? "Motor 15M/1H: QUEDA SUPERADA"
+      : `Motor 15M/1H: ${reading.state}`;
+
+  const fastTriggered = Boolean(
+    fastTriggerResult && (fastTriggerResult.count === 2 || fastTriggerResult.state === "DISPARADO"),
+  );
+  const fastCount = fastTriggerResult?.count ?? 0;
+  const fastState = fastTriggerResult?.state ?? "INDISPONÍVEL";
+  const againstTrend = Boolean(
+    mode === "fast"
+    && fastTriggered
+    && reading.structure1hAvailable
+    && reading.structure1hApproved === false,
+  );
+
+  // Estados críticos e veto 1H bloqueiam ambos os modos.
+  if (reading.state === "UNAVAILABLE") {
+    return {
+      status: "ENTRADA BLOQUEADA",
+      title: "DADOS INDISPONÍVEIS",
+      direction,
+      quality,
+      blockedReason: reading.reason,
+      reason: reading.reason,
+      engineSummary,
+      againstTrend: false,
+    };
+  }
+  if (reading.state === "ACCELERATING" || reading.state === "UNSTABLE") {
+    return {
+      status: "ENTRADA BLOQUEADA",
+      title: reading.label,
+      direction,
+      quality,
+      blockedReason: reading.reason,
+      reason: reading.reason,
+      engineSummary,
+      againstTrend,
+    };
+  }
+  if (reading.structure1hVetoed) {
+    const blockedReason = !reading.structure1hAvailable
+      ? "Veto 1H: dados 1H insuficientes ou desatualizados."
+      : `Veto 1H: ${reading.structure1hReasons.join("; ") || "estrutura horária não aprovada"}.`;
+    return {
+      status: "ENTRADA BLOQUEADA",
+      title: "BLOQUEADO PELA ESTRUTURA 1H",
+      direction,
+      quality,
+      blockedReason,
+      reason: `${blockedReason}${mode === "fast" && fastTriggered ? ` Gatilho 5M ${fastCount}/2 ${fastState} ignorado pelo veto 1H.` : ""}`,
+      engineSummary,
+      againstTrend,
+    };
+  }
+
+  if (mode === "conservative") {
+    if (reading.aboveDropOrigin) {
+      const originMsg = "Sem setup de queda: preço já superou o topo da amplitude de 12h.";
+      if (reading.state === "REACTION") {
+        return {
+          status: "ENTRADA BLOQUEADA",
+          title: "QUEDA JÁ SUPERADA",
+          direction,
+          quality,
+          blockedReason: originMsg,
+          reason: originMsg,
+          engineSummary,
+          againstTrend: false,
+        };
+      }
+      return {
+        status: "AGUARDAR CONFIRMAÇÃO",
+        title: "QUEDA JÁ SUPERADA",
+        direction,
+        quality,
+        blockedReason: null,
+        reason: originMsg,
+        engineSummary,
+        againstTrend: false,
+      };
+    }
+    if (reading.state === "REACTION") {
+      return {
+        status: "ENTRADA LIBERADA",
+        title: "REAÇÃO CONFIRMADA",
+        direction,
+        quality,
+        blockedReason: null,
+        reason: `${reading.originalCriteriaMet}/5 critérios oficiais atendidos e estrutura 1H aprovada.`,
+        engineSummary,
+        againstTrend: false,
+      };
+    }
+    return {
+      status: "AGUARDAR CONFIRMAÇÃO",
+      title: reading.state === "NO_DROP" ? "MERCADO LATERAL / SEM QUEDA" : reading.label,
+      direction,
+      quality,
+      blockedReason: null,
+      reason: `${reading.originalCriteriaMet}/5 critérios oficiais atendidos. ${reading.reason}`,
+      engineSummary,
+      againstTrend: false,
+    };
+  }
+
+  // Modo RÁPIDO
+  if (reading.aboveDropOrigin) {
+    const originMsg = "Sem setup de queda: preço já superou o topo da amplitude de 12h.";
+    if (reading.state === "REACTION" || fastTriggered) {
+      return {
+        status: "ENTRADA BLOQUEADA",
+        title: "QUEDA JÁ SUPERADA",
+        direction,
+        quality,
+        blockedReason: originMsg,
+        reason: originMsg,
+        engineSummary,
+        againstTrend,
+      };
+    }
+    return {
+      status: "AGUARDAR CONFIRMAÇÃO",
+      title: "QUEDA JÁ SUPERADA",
+      direction,
+      quality,
+      blockedReason: null,
+      reason: originMsg,
+      engineSummary,
+      againstTrend: false,
+    };
+  }
+
+  if (reading.state === "REACTION") {
+    if (fastTriggered) {
+      return {
+        status: "ENTRADA LIBERADA",
+        title: "REAÇÃO CONFIRMADA",
+        direction,
+        quality,
+        blockedReason: null,
+        reason: `Gatilho 5M ${fastCount}/2 ${fastState} alinhado ao motor 15M/1H (REACTION).`,
+        engineSummary,
+        againstTrend: false,
+      };
+    }
+    return {
+      status: "AGUARDAR CONFIRMAÇÃO",
+      title: "REAÇÃO 15M/1H · AGUARDANDO 5M",
+      direction,
+      quality,
+      blockedReason: null,
+      reason: `Motor 15M/1H em REACTION; gatilho 5M ${fastCount}/2 ${fastState}.`,
+      engineSummary,
+      againstTrend: false,
+    };
+  }
+
+  if (fastTriggered) {
+    const blockedReason = againstTrend ? "Estrutura 1H ainda não aprovada." : null;
+    return {
+      status: "GATILHO 5M DISPARADO",
+      title: "GATILHO 5M DISPARADO",
+      direction,
+      quality,
+      blockedReason,
+      reason: `Gatilho 5M ${fastCount}/2 ${fastState} (${engineSummary})${againstTrend ? "; estrutura 1H contrária." : "."}`,
+      engineSummary,
+      againstTrend,
+    };
+  }
+
+  return {
+    status: "AGUARDAR CONFIRMAÇÃO",
+    title: reading.state === "NO_DROP" ? "MERCADO LATERAL / SEM QUEDA" : reading.label,
+    direction,
+    quality,
+    blockedReason: null,
+    reason: `Gatilho 5M ${fastCount}/2 ${fastState} (${engineSummary}).`,
+    engineSummary,
+    againstTrend: false,
+  };
 }
 
 export type BrakeSpotQuote = { price: number; changePct24h: number };
