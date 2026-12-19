@@ -122,6 +122,12 @@ function fmtRecoveryPct(value: number | null): string {
   return fmtPct(value);
 }
 
+function fmtRecoveryHeadline(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  if (value > 100) return ">100%";
+  return fmtPct(value);
+}
+
 type BarView = {
   label: string;
   value: number;
@@ -538,7 +544,16 @@ export function BtcBrakeRadar({
     : volumeStabilizing
       ? "estabilização em observação"
       : "sem estabilização";
-  const volumeDetail = volumeRatio === null ? "" : `a média ${volumeWindowLabel.toLowerCase()} · ${volumeContextText} · ${volumeStatusText}`;
+  const volumeDetail = volumeRatio === null
+    ? ""
+    : reading.aboveDropOrigin
+      ? `a média ${volumeWindowLabel.toLowerCase()} · acima do topo de 12h`
+      : !reading.hasDrop || reading.state === "NO_DROP"
+        ? `a média ${volumeWindowLabel.toLowerCase()} · volume no período`
+        : `a média ${volumeWindowLabel.toLowerCase()} · ${volumeContextText} · ${volumeStatusText}`;
+  const fastTriggerBlocked = verdict.status === "ENTRADA BLOQUEADA";
+  const liveRecoveryAbove100 = liveRecovery !== null && Number.isFinite(liveRecovery) && liveRecovery > 100;
+  const closedRecoveryAbove100 = closedRecovery !== null && Number.isFinite(closedRecovery) && closedRecovery > 100;
 
   const fmtRR = (value: number | null) => value !== null && Number.isFinite(value) && value > 0
     ? `1 : ${value.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
@@ -590,10 +605,10 @@ export function BtcBrakeRadar({
 
       <section className="brEvolution" aria-label="Evolução do radar">
         <div className="brOperationalGrid">
-          <div className={`brOpCard brMap${entryAuthorized ? "" : " brMapHypothetical"}`}>
+          <div className={`brOpCard brMap${entryAuthorized ? "" : " brMapHypothetical"}${setupMap.suppressed ? " brMapSuppressed" : ""}`}>
             <span>{entryAuthorized ? "SETUP ATIVO" : "CENÁRIO HIPOTÉTICO — não ativo"} · MAPA DO SETUP</span>
             {setupMap.suppressed ? (
-              <p className="brFastMeta">{setupMap.message}</p>
+              <p className="brFastMeta brMapSuppressedMsg">{setupMap.message}</p>
             ) : modeFinal === "fast" ? (
               <>
                 <dl>
@@ -635,9 +650,9 @@ export function BtcBrakeRadar({
             {modeFinal === "fast" ? (
               fastCriteria ? (
                 <>
-                  <div className={`brFastState brFastState-${fastTriggerState.toLowerCase()}`}>
+                  <div className={`brFastState brFastState-${fastTriggerState.toLowerCase()}${fastTriggerBlocked ? " brFastState-blocked" : ""}`}>
                     <b>{fastTriggerCount}/2 {fastTriggerState}</b>
-                    {fastAgainstTrend && <span className="brFastContra">DISPARADO · CONTRA TENDÊNCIA</span>}
+                    {fastAgainstTrend && <span className={`brFastContra${fastTriggerBlocked ? " brFastContra-muted" : ""}`}>DISPARADO · CONTRA TENDÊNCIA</span>}
                   </div>
                   <small className="brFastMeta">{verdict.engineSummary}</small>
                   <small className="brFastMeta">Sinal de curto prazo. Não substitui o veredito 15M/1H.</small>
@@ -679,8 +694,22 @@ export function BtcBrakeRadar({
             )}
           </div>
           <div className="brOpStats">
-            <div title="(preço atual − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO AO VIVO ⓘ</span><b className={recoveryClass(liveRecovery)}>{fmtRecoveryPct(liveRecovery)}</b><small>da amplitude topo→mínima · inclui o candle em formação</small></div>
-            <div title="RECUPERAÇÃO DA QUEDA — (fechamento 15M − mínima da amplitude) ÷ amplitude"><span>RECUPERAÇÃO FECHADA (15M) ⓘ</span><b className={recoveryClass(closedRecovery)}>{fmtRecoveryPct(closedRecovery)}</b><small>da amplitude topo→mínima, não é ganho de preço</small></div>
+            <div
+              title={liveRecoveryAbove100 ? "Acima do topo de 12h — (preço atual − mínima da amplitude) ÷ amplitude" : "(preço atual − mínima da amplitude) ÷ amplitude"}
+              aria-label={`Recuperação ao vivo: ${liveRecoveryAbove100 ? "acima de 100%, acima do topo de 12h" : fmtRecoveryHeadline(liveRecovery)}`}
+            >
+              <span>RECUPERAÇÃO AO VIVO ⓘ</span>
+              <b className={recoveryClass(liveRecovery)}>{fmtRecoveryHeadline(liveRecovery)}</b>
+              <small>{liveRecoveryAbove100 ? "acima do topo de 12h · da amplitude topo→mínima · inclui o candle em formação" : "da amplitude topo→mínima · inclui o candle em formação"}</small>
+            </div>
+            <div
+              title={closedRecoveryAbove100 ? "RECUPERAÇÃO DA QUEDA — acima do topo de 12h — (fechamento 15M − mínima da amplitude) ÷ amplitude" : "RECUPERAÇÃO DA QUEDA — (fechamento 15M − mínima da amplitude) ÷ amplitude"}
+              aria-label={`Recuperação fechada 15M: ${closedRecoveryAbove100 ? "acima de 100%, acima do topo de 12h" : fmtRecoveryHeadline(closedRecovery)}`}
+            >
+              <span>RECUPERAÇÃO FECHADA (15M) ⓘ</span>
+              <b className={recoveryClass(closedRecovery)}>{fmtRecoveryHeadline(closedRecovery)}</b>
+              <small>{closedRecoveryAbove100 ? "acima do topo de 12h · da amplitude topo→mínima, não é ganho de preço" : "da amplitude topo→mínima, não é ganho de preço"}</small>
+            </div>
             <div title="(preço atual ÷ EMA9 15M − 1) × 100"><span>PREÇO VS. EMA9 (15M) · AO VIVO ⓘ</span><b className={emaDistance === null ? "brMuted" : emaDistance < 0 ? "brNegative" : "brPositive"}>{fmtPct(emaDistance, true)}</b></div>
             <div title="Desaceleração entre dois blocos fechados de 3h"><span>FREIO DA QUEDA ⓘ</span><b className={reading.brakeApplicable ? (reading.brakePct ?? 0) >= brakeMinPct ? "brPositive" : "brCaution" : "brMuted"}>{reading.brakeApplicable ? fmtPct(reading.brakePct) : "n/d"}</b><small>{reading.brakeApplicable ? `limite ${brakeMinPct}% (${modeFinal === "fast" ? "Rápido" : "Conservador"})` : (freioReason ?? "motivo indisponível")}</small></div>
           </div>
@@ -728,7 +757,7 @@ export function BtcBrakeRadar({
         <div className="brAction">
           <span className="brActionLabel">AÇÃO — {modeFinal === "fast" ? "MODO RÁPIDO" : "MODO CONSERVADOR"}</span>
           <b>{operationalStatus}</b>
-          <p>{operationalReason} Movimento {fmtPct(reading.recentReturnPct, true)} (3h), {fmtPct(reading.dropPct, true)} (topo→mínima).</p>
+          <p>{operationalReason} Movimento {fmtPct(reading.recentReturnPct, true)} (3h), {fmtPct(reading.dropPct, true)} (topo→mínima 12h).</p>
         </div>
         <div className="brVolumeCard" title={`Volume dos últimos 12 candles de 15M comparado à média dos ${olderBars.length} candles (${volumeWindowLabel.toLowerCase()}) anteriores`}><span>VOLUME (3H VS MÉDIA {volumeWindowLabel}) ⓘ</span><b className={volumeTone}>{volumeHeadline}</b><small>{volumeDetail || "—"}</small></div>
       </div>

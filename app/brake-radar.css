@@ -942,6 +942,23 @@
 /* Sem R:R: as referências do mapa ocupam toda a largura disponível. */
 .brMap dl { margin-right: 0; }
 .brMapHypothetical { opacity: 1; }
+.brMap.brMapSuppressed {
+  display: flex;
+  flex-direction: column;
+  background: #0a110f;
+  border-color: #294039;
+}
+.brMap.brMapSuppressed .brMapSuppressedMsg {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 12px 4px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.45;
+}
 
 .brTrigger {
   display: flex;
@@ -977,6 +994,7 @@
 .brFastState-disparado b { color: #f59e0b; }
 .brFastState-armado b { color: #f59e0b; }
 .brFastState-aguardando b { color: #8a9892; }
+.brFastState-blocked b { color: #8a9892; }
 .brFastContra {
   display: inline-flex;
   padding: 2px 6px;
@@ -987,6 +1005,10 @@
   font-weight: 900;
   letter-spacing: .05em;
   background: transparent;
+}
+.brFastContra-muted {
+  border-color: #64748b;
+  color: #94a3b8;
 }
 .brFastMeta { color: #8a9892 !important; font-size: 9px; line-height: 1.35; font-weight: 600; }
 .brFastDistance { color: #b5c0bb !important; font-size: 9px; line-height: 1.35; }
