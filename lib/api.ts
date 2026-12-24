@@ -4,6 +4,7 @@ import { parseCandles } from "./chart-engine";
 import { mapSettledWithConcurrency } from "./concurrency";
 import { latestNuplReading } from "./nupl";
 import type { Candle, MarketData, MultiRsi, NuplReading, StaticSnapshot } from "./types";
+import type { ChartMarket } from "./market-search";
 
 const REQUEST_TIMEOUT_MS = 8_000;
 const RETRY_DELAYS_MS = [500, 1_500];
@@ -198,9 +199,22 @@ export async function fetchBitcoinNupl(signal?: AbortSignal): Promise<NuplReadin
   );
   return latestNuplReading(body);
 }
-async function loadBinanceOrStockCandles(asset: string, config: { interval: string; period: string }, signal?: AbortSignal): Promise<Candle[]> {
-  if (asset === "^BVSP" || asset.endsWith(".SA")) {
+async function loadBinanceOrStockCandles(
+  asset: string,
+  config: { interval: string; period: string },
+  signal?: AbortSignal,
+  marketHint?: ChartMarket | null,
+): Promise<Candle[]> {
+  if (asset === "^BVSP" || asset.endsWith(".SA") || marketHint === "STOCKS" || marketHint === "B3") {
     return (await fetchLiveStockMarket(asset, config.period, signal)).candles;
+  }
+  if (marketHint === "CRIPTO") {
+    const body = await fetchJson(
+      `https://data-api.binance.vision/api/v3/klines?symbol=${asset}USDT` +
+        `&interval=${config.interval}&limit=240`,
+      { signal },
+    );
+    return parseCandles(body);
   }
   try {
     const body = await fetchJson(
@@ -217,6 +231,7 @@ async function loadBinanceOrStockCandles(asset: string, config: { interval: stri
 export async function fetchMultiRsi(
   asset: string,
   signal?: AbortSignal,
+  marketHint?: ChartMarket | null,
 ): Promise<MultiRsi> {
   const staticSnapshot = staticAssets[asset]
     ? await fetchStaticSnapshot(asset, signal).catch(() => null)
@@ -228,7 +243,7 @@ export async function fetchMultiRsi(
     } else if (staticAssets[asset]) {
       candles = (await fetchStaticAsset(asset, config.period, signal)).candles;
     } else {
-      candles = await loadBinanceOrStockCandles(asset, config, signal);
+      candles = await loadBinanceOrStockCandles(asset, config, signal, marketHint);
     }
     const reading = wilderRsi(completedCandles(candles, config.period).map((candle) => candle.close));
     if (!reading) throw new Error("Histórico insuficiente");

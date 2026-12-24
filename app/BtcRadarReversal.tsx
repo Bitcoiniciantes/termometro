@@ -119,7 +119,9 @@ export function BtcRadarReversal({ currentPrice }: { currentPrice?: number }) {
   const allowedSymbolsRef = useRef<Set<string>>(new Set());
   const selectedPillRef = useRef<HTMLButtonElement | null>(null);
   const currentPriceRef = useRef<number | undefined>(currentPrice);
-  currentPriceRef.current = currentPrice;
+  useEffect(() => {
+    currentPriceRef.current = currentPrice;
+  }, [currentPrice]);
 
   // Hidratação exclusivamente client-side, evitando mismatch de SSR.
   useEffect(() => {

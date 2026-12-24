@@ -1,5 +1,6 @@
 import { completedCandles, wilderRsi } from "./analysis";
 import { fetchLiveStockMarket, fetchMarket } from "./api";
+import { staticAssets } from "./config";
 import type { Candle } from "./types";
 
 export type ReverseRsiMarket = "STOCKS" | "CRIPTO" | "B3";
@@ -293,17 +294,14 @@ export async function fetchReverseRsiCandles(params: {
     const marketData = await fetchLiveStockMarket(asset, period, signal);
     candles = marketData.candles;
     updatedAt = marketData.updatedAt ?? updatedAt;
+  } else if (staticAssets[asset]) {
+    const marketData = await fetchMarket(asset, period, signal);
+    candles = marketData.candles;
+    updatedAt = marketData.updatedAt ?? updatedAt;
   } else {
-    // Stocks: try market route, then live stock worker fallback.
-    try {
-      const marketData = await fetchMarket(asset, period, signal);
-      candles = marketData.candles;
-      updatedAt = marketData.updatedAt ?? updatedAt;
-    } catch {
-      const marketData = await fetchLiveStockMarket(asset, period, signal);
-      candles = marketData.candles;
-      updatedAt = marketData.updatedAt ?? updatedAt;
-    }
+    const marketData = await fetchLiveStockMarket(asset, period, signal);
+    candles = marketData.candles;
+    updatedAt = marketData.updatedAt ?? updatedAt;
   }
 
   const closed = completedCandles(candles, period, Date.now());
