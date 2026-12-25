@@ -292,7 +292,7 @@ export const VOLUME_PANEL_CONFIG = {
   maxHeightCompactLandscape: 56,
   gapCompactLandscape: 4,
   topPaddingCompactLandscape: 13,
-  axisHeightCompactLandscape: 26,
+  axisHeightCompactLandscape: 30,
   /** Razão volume atual / MA20 a partir da qual o candle é destacado como flush. */
   flushRatio: 2,
 } as const;
@@ -1150,9 +1150,11 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     const isYearBoundary = (i: number) => i > 0 && parts[i - 1].y !== parts[i].y;
     const isMonthBoundary = (i: number) => i > 0 && (parts[i - 1].m !== parts[i].m || parts[i - 1].y !== parts[i].y);
     const isDayBoundary = (i: number) => i > 0 && (parts[i - 1].d !== parts[i].d || isMonthBoundary(i));
+    const xTickMinLeft = compactLandscape ? 62 : 18;
+    const xTickMinRight = compactLandscape ? 20 : 18;
     const tryAddTick = (index: number, label: string, bold = false, minGap = 54) => {
       const px = x(index);
-      if (px < 18 || px > dataWidth - 18) return false;
+      if (px < xTickMinLeft || px > dataWidth - xTickMinRight) return false;
       for (const existing of tickLabels.keys()) {
         if (Math.abs(x(existing) - px) < minGap) return false;
       }
@@ -1194,7 +1196,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
 
     ctx.textAlign = "center";
     const xTickMinEdge = compactLandscape ? 24 : 20;
-    const xTickOffsetY = compactLandscape ? 18 : 19;
+    const xTickOffsetY = compactLandscape ? 20 : 19;
     for (const [index, tick] of tickLabels) {
       ctx.font = compactLandscape
         ? tick.bold
@@ -1206,7 +1208,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       ctx.fillStyle = tick.bold ? inkColor : mutedColor;
       ctx.fillText(
         tick.label,
-        Math.max(xTickMinEdge, Math.min(dataWidth - xTickMinEdge, x(index))),
+        Math.max(xTickMinLeft, Math.min(dataWidth - xTickMinEdge, x(index))),
         layout.xAxisTop + xTickOffsetY,
       );
     }

@@ -1130,6 +1130,32 @@ export default function PriceStructureChart({
             tabIndex={0}
             aria-label={`Gráfico de candles de ${asset} no período ${period}`}
           />
+          {assets.length > 0 && onSelectAsset && (
+            <>
+              <button
+                type="button"
+                className="chartV2Btn chartV2FooterNavBtn chartV2AxisNavBtn chartV2AxisNavPrev"
+                onClick={() => stepAsset(-1)}
+                title="Ativo anterior"
+                aria-label="Ativo anterior"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                  <polygon points="9,1.5 2.5,6 9,10.5" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="chartV2Btn chartV2FooterNavBtn chartV2AxisNavBtn chartV2AxisNavNext"
+                onClick={() => stepAsset(1)}
+                title="Próximo ativo"
+                aria-label="Próximo ativo"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                  <polygon points="3,1.5 9.5,6 3,10.5" />
+                </svg>
+              </button>
+            </>
+          )}
           {!hasCandles && (
             <div className="chartV2EmptyOverlay">
               <span>{loading ? "Carregando candles reais…" : "Histórico insuficiente para desenhar o gráfico"}</span>

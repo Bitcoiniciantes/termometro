@@ -2271,6 +2271,10 @@ body.chartFullscreenLock {
   min-height: 25px !important;
 }
 
+.chartV2AxisNavBtn {
+  display: none;
+}
+
 .chartV2FooterNavBtn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -2331,35 +2335,67 @@ body.chartFullscreenLock {
 }
 
 @media (orientation: landscape) and (max-height: 540px) {
+  .analysisDesk .realPriceChart.chartV2 .chartV2AxisNavBtn,
+  .realPriceChart.chartV2 .chartV2AxisNavBtn {
+    display: inline-flex;
+    position: absolute;
+    bottom: 1px;
+    z-index: 4;
+    width: 42px;
+    min-width: 42px !important;
+    height: 28px;
+    min-height: 28px !important;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: #ff8a00;
+    color: #ffffff;
+  }
+
+  .analysisDesk .realPriceChart.chartV2 .chartV2AxisNavBtn:hover,
+  .realPriceChart.chartV2 .chartV2AxisNavBtn:hover {
+    background: #ea7800;
+    color: #ffffff;
+  }
+
+  .analysisDesk .realPriceChart.chartV2 .chartV2AxisNavBtn:active,
+  .realPriceChart.chartV2 .chartV2AxisNavBtn:active {
+    background: #d96b00;
+    color: #ffffff;
+  }
+
+  .chartV2AxisNavPrev {
+    left: 4px;
+  }
+
+  .chartV2AxisNavNext {
+    right: 4px;
+  }
+
   .chartV2Footer {
-    display: grid;
-    grid-template-columns: 42px minmax(0, 1fr) 42px;
+    display: flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
-    min-height: 34px;
-    padding: 2px max(6px, env(safe-area-inset-right)) 2px max(6px, env(safe-area-inset-left));
+    min-height: 20px;
+    padding: 1px max(6px, env(safe-area-inset-right)) 2px max(6px, env(safe-area-inset-left));
     font-size: 13px;
   }
 
-  .chartV2FooterPeriods {
+  .chartV2FooterPeriods,
+  .chartV2FooterNav {
     display: none;
   }
 
-  .chartV2FooterNav {
-    display: contents;
-    margin-left: 0;
-  }
-
   .chartV2VisibleExtremes {
-    grid-column: 2;
-    grid-row: 1;
-    width: 100%;
+    width: auto;
     max-width: 100%;
     min-width: 0;
-    flex: none;
+    flex: 0 1 auto;
     justify-content: center;
     gap: 6px;
     font-size: 13px;
+    line-height: 1.2;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -2371,41 +2407,5 @@ body.chartFullscreenLock {
 
   .chartV2ExtremesValues {
     font-weight: 600;
-  }
-
-  .analysisDesk .realPriceChart.chartV2 .chartV2FooterNavBtn,
-  .realPriceChart.chartV2 .chartV2FooterNavBtn {
-    grid-row: 1;
-    width: 42px;
-    min-width: 42px !important;
-    height: 32px;
-    min-height: 32px !important;
-    padding: 0;
-    border: 0;
-    border-radius: 9px;
-    background: #ff8a00;
-    color: #ffffff;
-  }
-
-  .analysisDesk .realPriceChart.chartV2 .chartV2FooterNavBtn:hover,
-  .realPriceChart.chartV2 .chartV2FooterNavBtn:hover {
-    background: #ea7800;
-    color: #ffffff;
-  }
-
-  .analysisDesk .realPriceChart.chartV2 .chartV2FooterNavBtn:active,
-  .realPriceChart.chartV2 .chartV2FooterNavBtn:active {
-    background: #d96b00;
-    color: #ffffff;
-  }
-
-  .chartV2FooterNavBtn:first-child {
-    grid-column: 1;
-    justify-self: start;
-  }
-
-  .chartV2FooterNavBtn:last-child {
-    grid-column: 3;
-    justify-self: end;
   }
 }
