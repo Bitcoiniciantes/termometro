@@ -2079,14 +2079,14 @@ body.chartFullscreenLock {
 
   .chartV2CanvasWrap {
     gap: 0;
-    padding-left: 0;
+    padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
   }
 
   .chartV2Ohlc {
     position: absolute;
     top: 2px;
-    left: max(6px, env(safe-area-inset-left));
+    left: calc(env(safe-area-inset-left) + 6px);
     z-index: 2;
     pointer-events: none;
     padding: 2px 6px;
