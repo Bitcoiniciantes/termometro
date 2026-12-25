@@ -111,6 +111,7 @@ export default function PriceStructureChart({
   });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("ready");
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isMobileLandscape, setIsMobileLandscape] = useState(false);
   const [searchMarket, setSearchMarket] = useState<ChartMarket>(market);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFeedback, setSearchFeedback] = useState("");
@@ -239,14 +240,18 @@ export default function PriceStructureChart({
     }
 
     const mq = window.matchMedia?.("(hover: none) and (pointer: coarse)");
+    const landscapeMq = window.matchMedia?.("(orientation: landscape) and (max-height: 540px)");
     const updateTouch = () => {
       setIsTouchDevice(Boolean(mq?.matches || window.innerWidth <= 768));
+      setIsMobileLandscape(Boolean(landscapeMq?.matches));
     };
     updateTouch();
     mq?.addEventListener?.("change", updateTouch);
+    landscapeMq?.addEventListener?.("change", updateTouch);
     window.addEventListener("resize", updateTouch);
     return () => {
       mq?.removeEventListener?.("change", updateTouch);
+      landscapeMq?.removeEventListener?.("change", updateTouch);
       window.removeEventListener("resize", updateTouch);
     };
   }, []);
@@ -381,10 +386,17 @@ export default function PriceStructureChart({
     const contextChanged = !prev || prev.assetKey !== markerAsset || prev.period !== period;
     prevContextRef.current = { assetKey: markerAsset, period };
     engine.update(
-      { candles, currency, nonNegative: true, showVolumeSubpanel: volumeSubpanelActive, volumeStreamPaused },
+      {
+        candles,
+        currency,
+        nonNegative: true,
+        compactLandscape: isMobileLandscape,
+        showVolumeSubpanel: volumeSubpanelActive,
+        volumeStreamPaused,
+      },
       contextChanged,
     );
-  }, [candles, currency, markerAsset, period, volumeSubpanelActive, volumeStreamPaused]);
+  }, [candles, currency, markerAsset, period, isMobileLandscape, volumeSubpanelActive, volumeStreamPaused]);
 
   useEffect(() => {
     try {

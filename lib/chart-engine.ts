@@ -87,6 +87,7 @@ export type ChartEngineOptions = {
   limit?: number;
   axisWidth?: number;
   compact?: boolean;
+  compactLandscape?: boolean;
   nonNegative?: boolean;
   showVolumeSubpanel?: boolean;
   volumeStreamPaused?: boolean;
@@ -104,6 +105,7 @@ export type ChartUpdatePayload = {
   candles: ChartCandle[];
   currency?: string;
   nonNegative?: boolean;
+  compactLandscape?: boolean;
   showVolumeSubpanel?: boolean;
   volumeStreamPaused?: boolean;
 };
@@ -284,6 +286,13 @@ export const VOLUME_PANEL_CONFIG = {
   /** Altura mínima do painel de preço. */
   minPriceHeight: 80,
   minPriceBottom: 28,
+  /** Parâmetros compactos exclusivos para mobile landscape / baixa altura. */
+  heightRatioCompactLandscape: 0.14,
+  minHeightCompactLandscape: 38,
+  maxHeightCompactLandscape: 56,
+  gapCompactLandscape: 4,
+  topPaddingCompactLandscape: 13,
+  axisHeightCompactLandscape: 26,
   /** Razão volume atual / MA20 a partir da qual o candle é destacado como flush. */
   flushRatio: 2,
 } as const;
@@ -430,9 +439,11 @@ export function computeChartPanelLayout(
   height: number,
   width: number,
   volumeActive: boolean,
+  compactLandscape = false,
 ): ChartPanelLayout {
   const config = VOLUME_PANEL_CONFIG;
-  const usableHeight = Math.max(config.minPriceBottom, height - config.axisHeight);
+  const axisHeight = compactLandscape ? config.axisHeightCompactLandscape : config.axisHeight;
+  const usableHeight = Math.max(config.minPriceBottom, height - axisHeight);
   if (!volumeActive || usableHeight < config.minUsableHeight) {
     return {
       priceTop: 0,
@@ -445,11 +456,21 @@ export function computeChartPanelLayout(
       xAxisTop: usableHeight,
     };
   }
-  const volumeGap = config.gap;
-  const rawVolHeight = Math.round(usableHeight * config.heightRatio);
-  const minVolHeight = width >= 600 && usableHeight >= 320 ? config.minHeightWide : config.minHeightCompact;
+  const volumeGap = compactLandscape ? config.gapCompactLandscape : config.gap;
   const maxAllowedVol = Math.max(0, usableHeight - config.minPriceHeight - volumeGap);
-  const volumeHeight = clamp(Math.max(minVolHeight, rawVolHeight), 0, maxAllowedVol);
+  let volumeHeight: number;
+  if (compactLandscape) {
+    const rawVolHeight = Math.round(usableHeight * config.heightRatioCompactLandscape);
+    volumeHeight = clamp(
+      Math.max(config.minHeightCompactLandscape, rawVolHeight),
+      0,
+      Math.min(maxAllowedVol, config.maxHeightCompactLandscape),
+    );
+  } else {
+    const rawVolHeight = Math.round(usableHeight * config.heightRatio);
+    const minVolHeight = width >= 600 && usableHeight >= 320 ? config.minHeightWide : config.minHeightCompact;
+    volumeHeight = clamp(Math.max(minVolHeight, rawVolHeight), 0, maxAllowedVol);
+  }
   const priceBottom = Math.max(config.minPriceBottom, usableHeight - volumeHeight - volumeGap);
   return {
     priceTop: 0,
@@ -461,6 +482,40 @@ export function computeChartPanelLayout(
     volumeHeight,
     xAxisTop: usableHeight,
   };
+}
+
+export type ResolvedAxisBadge = ChartAxisBadge & { drawY: number };
+
+export function resolveAxisBadges(
+  badges: ChartAxisBadge[],
+  minY: number,
+  maxY: number,
+  minGap: number,
+): ResolvedAxisBadge[] {
+  const resolved = badges
+    .map((badge) => ({
+      ...badge,
+      drawY: clamp(badge.py, minY, maxY),
+    }))
+    .sort((a, b) => a.drawY - b.drawY);
+
+  for (let i = 1; i < resolved.length; i += 1) {
+    resolved[i].drawY = Math.max(resolved[i].drawY, resolved[i - 1].drawY + minGap);
+  }
+  if (resolved.length > 0) {
+    const last = resolved.length - 1;
+    resolved[last].drawY = Math.min(resolved[last].drawY, maxY);
+    for (let i = last - 1; i >= 0; i -= 1) {
+      resolved[i].drawY = Math.min(resolved[i].drawY, resolved[i + 1].drawY - minGap);
+    }
+    if (resolved[0].drawY < minY) {
+      resolved[0].drawY = minY;
+      for (let i = 1; i < resolved.length; i += 1) {
+        resolved[i].drawY = Math.max(resolved[i].drawY, resolved[i - 1].drawY + minGap);
+      }
+    }
+  }
+  return resolved;
 }
 
 export class Viewport {
@@ -666,6 +721,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
 
   let currency = options.currency;
   let nonNegative = options.nonNegative === true;
+  let compactLandscape = options.compactLandscape === true;
   let showVolumeSubpanel = options.showVolumeSubpanel === true;
   let volumeStreamPaused = options.volumeStreamPaused === true;
   const compact = options.compact === true;
@@ -993,9 +1049,12 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    plot = Math.max(1, width - (options.axisWidth ?? (width < 600 ? 84 : 98)));
+    plot = Math.max(
+      1,
+      width - (options.axisWidth ?? (compactLandscape ? (width < 600 ? 96 : 112) : width < 600 ? 84 : 98)),
+    );
     const volumeRequested = showVolumeSubpanel && hasEligibleVolumeFlow(view.candles);
-    const layout = computeChartPanelLayout(height, width, volumeRequested);
+    const layout = computeChartPanelLayout(height, width, volumeRequested, compactLandscape);
     const volumeActive = layout.volumeHeight > 0;
     bottom = layout.priceBottom;
     plotBottom = volumeActive ? layout.volumeBottom : layout.priceBottom;
@@ -1102,19 +1161,19 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     };
 
     for (let i = 1; i < visible.length; i += 1) {
-      if (isYearBoundary(i)) tryAddTick(i, String(parts[i].y), true, 48);
+      if (isYearBoundary(i)) tryAddTick(i, String(parts[i].y), true, compactLandscape ? 54 : 48);
     }
     if (!multiYear) {
       for (let i = 1; i < visible.length; i += 1) {
-        if (isMonthBoundary(i)) tryAddTick(i, MONTHS[parts[i].m], true, 44);
+        if (isMonthBoundary(i)) tryAddTick(i, MONTHS[parts[i].m], true, compactLandscape ? 50 : 44);
       }
     }
     if (intraday) {
       for (let i = 1; i < visible.length; i += 1) {
-        if (isDayBoundary(i)) tryAddTick(i, String(parts[i].d), true, 52);
+        if (isDayBoundary(i)) tryAddTick(i, String(parts[i].d), true, compactLandscape ? 58 : 52);
       }
     }
-    const fillGap = intraday ? 60 : 54;
+    const fillGap = compactLandscape ? (intraday ? 68 : 60) : intraday ? 60 : 54;
     const ticks = Math.max(2, Math.floor((visible.length * step) / fillGap));
     if (!weeklyOrMore || multiYear || tickLabels.size < 2) {
       for (let i = 0; i < ticks; i += 1) {
@@ -1134,10 +1193,22 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     }
 
     ctx.textAlign = "center";
+    const xTickMinEdge = compactLandscape ? 24 : 20;
+    const xTickOffsetY = compactLandscape ? 18 : 19;
     for (const [index, tick] of tickLabels) {
-      ctx.font = tick.bold ? "600 11.5px system-ui, sans-serif" : "11.5px system-ui, sans-serif";
+      ctx.font = compactLandscape
+        ? tick.bold
+          ? "700 13px system-ui, sans-serif"
+          : "600 12.5px system-ui, sans-serif"
+        : tick.bold
+          ? "600 11.5px system-ui, sans-serif"
+          : "11.5px system-ui, sans-serif";
       ctx.fillStyle = tick.bold ? inkColor : mutedColor;
-      ctx.fillText(tick.label, Math.max(20, Math.min(dataWidth - 20, x(index))), layout.xAxisTop + 19);
+      ctx.fillText(
+        tick.label,
+        Math.max(xTickMinEdge, Math.min(dataWidth - xTickMinEdge, x(index))),
+        layout.xAxisTop + xTickOffsetY,
+      );
     }
 
     ctx.font = "11.5px system-ui, sans-serif";
@@ -1213,7 +1284,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
           ctx.fillText(label, tipX + dir * (lineLen + textGap), labelY);
         };
         ctx.save();
-        ctx.font = "11px system-ui, sans-serif";
+        ctx.font = compactLandscape ? "600 12px system-ui, sans-serif" : "11px system-ui, sans-serif";
         drawExtreme(highIdx, maxHigh, -2);
         drawExtreme(lowIdx, minLow, 2);
         ctx.restore();
@@ -1325,7 +1396,9 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
 
       if (maxQuoteVol > 0) {
         const realMaxQuoteVol = maxQuoteVol / VOLUME_PANEL_CONFIG.scaleHeadroom;
-        const volTopPad = VOLUME_PANEL_CONFIG.topPadding;
+        const volTopPad = compactLandscape
+          ? VOLUME_PANEL_CONFIG.topPaddingCompactLandscape
+          : VOLUME_PANEL_CONFIG.topPadding;
         const volPlotTop = layout.volumeTop + volTopPad;
         const volPlotBottom = layout.volumeBottom - 2;
         const volPlotH = Math.max(8, volPlotBottom - volPlotTop);
@@ -1461,10 +1534,14 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
               `C: ${buyText} (${buyPct}%) · V: ${sellText} · `,
             ];
             ctx.save();
-            ctx.font = width < 600 ? "600 9.5px system-ui, sans-serif" : "600 10.5px system-ui, sans-serif";
+            ctx.font = compactLandscape
+              ? "600 10px system-ui, sans-serif"
+              : width < 600
+                ? "600 9.5px system-ui, sans-serif"
+                : "600 10.5px system-ui, sans-serif";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
-            const hudY = layout.volumeTop + 9;
+            const hudY = layout.volumeTop + (compactLandscape ? 7 : 9);
             const hudAvailW = Math.max(60, plot - 12);
             const measureW = (text: string) =>
               typeof ctx.measureText === "function" ? ctx.measureText(text).width : text.length * 5.2;
@@ -1494,7 +1571,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
           : null;
 
         ctx.save();
-        ctx.font = "10.5px system-ui, sans-serif";
+        ctx.font = compactLandscape ? "11px system-ui, sans-serif" : "10.5px system-ui, sans-serif";
         ctx.fillStyle = mutedColor;
         ctx.textAlign = "start";
         ctx.textBaseline = "middle";
@@ -1513,11 +1590,12 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
           const badgeW = width - plot - 1;
           const badgeCenterX = plot + 1 + badgeW / 2;
           const maxTextW = Math.max(12, badgeW - 6);
-          ctx.font = "600 10px system-ui, sans-serif";
+          const snapBadgeH = compactLandscape ? 18 : 17;
+          ctx.font = compactLandscape ? "600 11px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillStyle = isLightTheme ? "#1e293b" : "#334155";
-          ctx.fillRect(plot + 1, snapBadgeY - 8.5, badgeW, 17);
+          ctx.fillRect(plot + 1, snapBadgeY - snapBadgeH / 2, badgeW, snapBadgeH);
           ctx.fillStyle = "#f8fafc";
           ctx.fillText(formatCompactUsd(activeCandleForBadge.quoteVolume!), badgeCenterX, snapBadgeY, maxTextW);
           ctx.restore();
@@ -1543,52 +1621,32 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       },
     });
 
-    // Resolução de colisão vertical entre badges do eixo Y (espaçamento mínimo ~18px)
-    const minBadgeGap = 18;
-    const minBadgeY = 9;
-    const maxBadgeY = Math.max(minBadgeY, bottom - 9);
-    const resolvedAxisBadges = registeredAxisBadges
-      .map((badge) => ({
-        ...badge,
-        drawY: clamp(badge.py, minBadgeY, maxBadgeY),
-      }))
-      .sort((a, b) => a.drawY - b.drawY);
+    // Resolução de colisão vertical entre badges do eixo Y
+    const badgeHeight = compactLandscape ? 22 : 18;
+    const badgeHalfH = badgeHeight / 2;
+    const minBadgeGap = compactLandscape ? 24 : 18;
+    const tickOmitGap = compactLandscape ? 21 : 16;
+    const minBadgeY = badgeHalfH;
+    const maxBadgeY = Math.max(minBadgeY, bottom - badgeHalfH);
+    const resolvedAxisBadges = resolveAxisBadges(registeredAxisBadges, minBadgeY, maxBadgeY, minBadgeGap);
 
-    for (let i = 1; i < resolvedAxisBadges.length; i += 1) {
-      resolvedAxisBadges[i].drawY = Math.max(
-        resolvedAxisBadges[i].drawY,
-        resolvedAxisBadges[i - 1].drawY + minBadgeGap,
-      );
-    }
-    if (resolvedAxisBadges.length > 0) {
-      const last = resolvedAxisBadges.length - 1;
-      resolvedAxisBadges[last].drawY = Math.min(resolvedAxisBadges[last].drawY, maxBadgeY);
-      for (let i = last - 1; i >= 0; i -= 1) {
-        resolvedAxisBadges[i].drawY = Math.min(
-          resolvedAxisBadges[i].drawY,
-          resolvedAxisBadges[i + 1].drawY - minBadgeGap,
-        );
-      }
-      resolvedAxisBadges[0].drawY = Math.max(resolvedAxisBadges[0].drawY, minBadgeY);
-    }
-
-    // Posições Y de todos os badges ativos para omitir ticks próximos (~16px)
+    // Posições Y de todos os badges ativos para omitir ticks próximos
     const activeBadgeYs: number[] = [
       ...resolvedAxisBadges.map((b) => b.drawY),
-      ...hlineBadges.map((b) => clamp(b.py, 9, bottom - 9)),
+      ...hlineBadges.map((b) => clamp(b.py, badgeHalfH, bottom - badgeHalfH)),
     ];
     if (priceY != null && pointerPrice != null) {
-      activeBadgeYs.push(clamp(priceY, 9, bottom - 9));
+      activeBadgeYs.push(clamp(priceY, badgeHalfH, bottom - badgeHalfH));
     }
 
     // Rótulos numéricos do eixo Y (omitindo ticks próximos de qualquer badge ativo)
     ctx.save();
-    ctx.font = "11px system-ui, sans-serif";
+    ctx.font = compactLandscape ? "600 12.5px system-ui, sans-serif" : "11px system-ui, sans-serif";
     ctx.fillStyle = mutedColor;
     ctx.textAlign = "start";
     ctx.textBaseline = "alphabetic";
     for (const tick of yTicks) {
-      if (activeBadgeYs.some((by) => Math.abs(by - tick.py) < 16)) continue;
+      if (activeBadgeYs.some((by) => Math.abs(by - tick.py) < tickOmitGap)) continue;
       ctx.fillText(tick.label, plot + 6, tick.py + 4, width - plot - 10);
     }
     ctx.restore();
@@ -1596,7 +1654,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     // Desenha badges de S/R e Preço Atual resolvidos no eixo Y
     if (resolvedAxisBadges.length) {
       ctx.save();
-      ctx.font = "700 10px system-ui, sans-serif";
+      ctx.font = compactLandscape ? "700 12px system-ui, sans-serif" : "700 10px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const badgeW = width - plot - 1;
@@ -1604,7 +1662,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       const maxTextW = Math.max(12, badgeW - 6);
       for (const b of resolvedAxisBadges) {
         ctx.fillStyle = b.bg;
-        ctx.fillRect(plot + 1, b.drawY - 9, badgeW, 18);
+        ctx.fillRect(plot + 1, b.drawY - badgeHalfH, badgeW, badgeHeight);
         ctx.fillStyle = b.color ?? "#ffffff";
         ctx.fillText(b.text, badgeCenterX, b.drawY, maxTextW);
       }
@@ -1614,16 +1672,18 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     // Badges de hline no eixo Y
     if (hlineBadges.length) {
       ctx.save();
-      ctx.font = "600 10px system-ui, sans-serif";
+      const hlineBadgeH = compactLandscape ? 20 : 17;
+      const hlineBadgeHalfH = hlineBadgeH / 2;
+      ctx.font = compactLandscape ? "600 11.5px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const badgeW = width - plot - 1;
       const badgeCenterX = plot + 1 + badgeW / 2;
       const maxTextW = Math.max(12, badgeW - 6);
       for (const b of hlineBadges) {
-        const by = clamp(b.py, 9, bottom - 9);
+        const by = clamp(b.py, hlineBadgeHalfH, bottom - hlineBadgeHalfH);
         ctx.fillStyle = b.color;
-        ctx.fillRect(plot + 1, by - 8.5, badgeW, 17);
+        ctx.fillRect(plot + 1, by - hlineBadgeHalfH, badgeW, hlineBadgeH);
         ctx.fillStyle = "#ffffff";
         ctx.fillText(formatChartPrice(b.price, currency, (high - low) / 5), badgeCenterX, by, maxTextW);
       }
@@ -1633,15 +1693,15 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
     // Badge do preço da mira no eixo Y
     if (priceY != null && pointerPrice != null) {
       ctx.save();
-      const clampedY = clamp(priceY, 9, bottom - 9);
+      const clampedY = clamp(priceY, badgeHalfH, bottom - badgeHalfH);
       const badgeW = width - plot - 1;
       const badgeCenterX = plot + 1 + badgeW / 2;
       const maxTextW = Math.max(12, badgeW - 6);
-      ctx.font = "600 10.5px system-ui, sans-serif";
+      ctx.font = compactLandscape ? "700 12px system-ui, sans-serif" : "600 10.5px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillStyle = accentColor;
-      ctx.fillRect(plot + 1, clampedY - 9, badgeW, 18);
+      ctx.fillRect(plot + 1, clampedY - badgeHalfH, badgeW, badgeHeight);
       ctx.fillStyle = surfaceColor;
       ctx.fillText(formatChartPrice(pointerPrice, currency, (high - low) / 5), badgeCenterX, clampedY, maxTextW);
       ctx.restore();
@@ -2178,6 +2238,7 @@ export function mountChartEngine(panel: HTMLElement, options: ChartEngineOptions
       if (destroyed) return;
       if (next.currency !== undefined) currency = next.currency;
       if (next.nonNegative !== undefined) nonNegative = next.nonNegative;
+      if (next.compactLandscape !== undefined) compactLandscape = next.compactLandscape;
       if (next.showVolumeSubpanel !== undefined) showVolumeSubpanel = next.showVolumeSubpanel;
       if (next.volumeStreamPaused !== undefined) volumeStreamPaused = next.volumeStreamPaused;
       view.replace(sanitizeCandles(next.candles));

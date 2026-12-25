@@ -1943,23 +1943,33 @@ body.chartFullscreenLock {
 @media (orientation: landscape) and (max-height: 540px) {
   .realPriceChart.chartV2 {
     overflow: visible !important;
-    gap: 2px;
-    padding: 4px 0;
+    border: 0;
+    border-radius: 0;
+    margin: 0;
+    gap: 0;
+    padding: 0;
+    box-shadow: none;
   }
 
   .realPriceChart.chartV2.is-chart-fullscreen,
   .realPriceChart.chartV2:fullscreen,
   .realPriceChart.chartV2:-webkit-full-screen {
-    padding: max(4px, env(safe-area-inset-top)) 0 max(4px, env(safe-area-inset-bottom)) 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) 0 !important;
   }
 
   .chartV2Toolbar {
-    height: 38px;
-    min-height: 38px;
+    height: 32px;
+    min-height: 32px;
     flex-wrap: nowrap;
-    gap: 6px;
-    padding-left: max(8px, env(safe-area-inset-left));
-    padding-right: max(8px, env(safe-area-inset-right));
+    gap: 4px;
+    padding-left: max(6px, env(safe-area-inset-left));
+    padding-right: max(6px, env(safe-area-inset-right));
     overflow: visible;
   }
 
@@ -2010,13 +2020,14 @@ body.chartFullscreenLock {
 
   .chartV2PeriodGhost {
     flex: 0 0 auto;
+    height: 26px;
     min-height: 26px !important;
-    padding: 4px 7px;
+    padding: 2px 7px;
     border: 0;
     border-radius: 5px;
     background: transparent;
     color: var(--muted);
-    font: 700 11px/1 system-ui, sans-serif;
+    font: 700 11.5px/1 system-ui, sans-serif;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -2055,8 +2066,9 @@ body.chartFullscreenLock {
   .realPriceChart.chartV2 .chartV2Actions .alertToggleBtn {
     border-color: transparent;
     background: transparent;
+    height: 28px;
     min-height: 28px !important;
-    padding: 4px 7px;
+    padding: 2px 7px;
   }
 
   .realPriceChart.chartV2 .chartV2Actions .alertToggleBtn.active {
@@ -2067,18 +2079,19 @@ body.chartFullscreenLock {
 
   .chartV2CanvasWrap {
     gap: 0;
-    padding-left: env(safe-area-inset-left);
+    padding-left: 0;
     padding-right: env(safe-area-inset-right);
   }
 
   .chartV2Ohlc {
     position: absolute;
-    top: 6px;
-    left: max(8px, env(safe-area-inset-left));
+    top: 2px;
+    left: max(6px, env(safe-area-inset-left));
     z-index: 2;
     pointer-events: none;
     padding: 2px 6px;
     border-radius: 4px;
+    font-size: 11px;
     background: rgba(13, 21, 18, 0.72);
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
     gap: 4px 10px;
@@ -2249,11 +2262,77 @@ body.chartFullscreenLock {
 
 @media (orientation: landscape) and (max-height: 540px) {
   .chartV2Footer {
-    gap: 8px;
-    padding: 1px 4px;
+    display: grid;
+    grid-template-columns: 60px minmax(0, 1fr) 60px;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 2px max(6px, env(safe-area-inset-right)) 2px max(6px, env(safe-area-inset-left));
+    font-size: 13px;
   }
 
   .chartV2FooterPeriods {
     display: none;
+  }
+
+  .chartV2FooterNav {
+    display: contents;
+    margin-left: 0;
+  }
+
+  .chartV2VisibleExtremes {
+    grid-column: 2;
+    grid-row: 1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: none;
+    justify-content: center;
+    gap: 6px;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chartV2ExtremesPct {
+    font-size: 1.18em;
+    font-weight: 800;
+  }
+
+  .chartV2ExtremesValues {
+    font-weight: 600;
+  }
+
+  .analysisDesk .realPriceChart.chartV2 .chartV2FooterNavBtn,
+  .realPriceChart.chartV2 .chartV2FooterNavBtn {
+    grid-row: 1;
+    width: 60px;
+    min-width: 60px !important;
+    height: 30px;
+    min-height: 30px !important;
+    padding: 0;
+    font-size: 19px;
+    font-weight: 800;
+    line-height: 1;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--chart-ink);
+  }
+
+  .chartV2FooterNavBtn:first-child {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .chartV2FooterNavBtn:last-child {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  .realPriceChart.chartV2[data-chart-theme="light"] .chartV2FooterNavBtn {
+    border-color: #cbd5e1;
+    background: #eef2f6;
+    color: #172338;
   }
 }

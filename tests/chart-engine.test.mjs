@@ -13,6 +13,7 @@ import {
   computeVisibleVolumeScaleMax,
   formatCompactUsd,
   computeChartPanelLayout,
+  resolveAxisBadges,
   VOLUME_PANEL_CONFIG,
 } from "../lib/chart-engine.ts";
 import { defaults, displayAsset, marketSymbols } from "../lib/config.ts";
@@ -886,4 +887,48 @@ test("Vol C/V: arrasto vertical sobre barras/eixo do volume não altera escala m
   assert.equal(engine.getScale(), "manual");
 
   engine.destroy();
+});
+
+test("mobile landscape: subpainel de volume compacto libera mais área vertical para candles", () => {
+  const normal = computeChartPanelLayout(320, 844, true);
+  const normalExplicit = computeChartPanelLayout(320, 844, true, false);
+  const landscape = computeChartPanelLayout(320, 844, true, true);
+
+  assert.deepEqual(normalExplicit, normal);
+  assert.ok(landscape.priceHeight > normal.priceHeight);
+  assert.ok(landscape.volumeHeight < normal.volumeHeight);
+  assert.ok(landscape.volumeHeight >= VOLUME_PANEL_CONFIG.minHeightCompactLandscape);
+  assert.ok(landscape.volumeHeight <= VOLUME_PANEL_CONFIG.maxHeightCompactLandscape);
+  assert.ok(landscape.priceHeight >= VOLUME_PANEL_CONFIG.minPriceHeight);
+  assert.equal(landscape.volumeGap, VOLUME_PANEL_CONFIG.gapCompactLandscape);
+  assert.equal(landscape.xAxisTop, 320 - VOLUME_PANEL_CONFIG.axisHeightCompactLandscape);
+  assert.equal(landscape.priceBottom + landscape.volumeGap, landscape.volumeTop);
+  assert.equal(landscape.volumeBottom, landscape.xAxisTop);
+});
+
+test("resolveAxisBadges: evita colisão entre R, S e preço atual no topo, meio e base", () => {
+  const badges = (py1, py2, py3) => [
+    { py: py1, text: "R 100,00", bg: "#ff5b67" },
+    { py: py2, text: "99,50", bg: "#4aa8ff" },
+    { py: py3, text: "S 99,00", bg: "#2ee8c2" },
+  ];
+
+  // Topo (colados em py=2, 4, 6) com espaçamento de landscape (24px)
+  const top = resolveAxisBadges(badges(2, 4, 6), 11, 220, 24);
+  assert.ok(top[0].drawY >= 11);
+  assert.ok(top[1].drawY - top[0].drawY >= 24);
+  assert.ok(top[2].drawY - top[1].drawY >= 24);
+  assert.ok(top[2].drawY <= 220);
+
+  // Meio (sobrepostos em py=100) com espaçamento padrão (18px)
+  const mid = resolveAxisBadges(badges(100, 100, 100), 9, 220, 18);
+  assert.ok(mid[1].drawY - mid[0].drawY >= 18);
+  assert.ok(mid[2].drawY - mid[1].drawY >= 18);
+
+  // Base (colados em py=216, 218, 220) com espaçamento de landscape (24px)
+  const bot = resolveAxisBadges(badges(216, 218, 220), 11, 220, 24);
+  assert.ok(bot[0].drawY >= 11);
+  assert.ok(bot[1].drawY - bot[0].drawY >= 24);
+  assert.ok(bot[2].drawY - bot[1].drawY >= 24);
+  assert.ok(bot[2].drawY <= 220);
 });
